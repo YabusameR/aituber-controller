@@ -40,23 +40,27 @@
 
 ### 構成図
 
-```
- YouTube等 ─▶ わんコメ ──(OneSDK)──▶ onecomme-bridge テンプレート
-                                        │ POST http://localhost:18765/comment
- マイク ─▶ mic_listener.py（faster-whisper）─┤
-                                        ▼
-            ┌─ コントローラー（run_controller.py / AITuber.exe）────────────┐
-            │ フィルタ・重複排除・優先度キュー・視聴者メモリ                │
-            │   ├─▶ Ollama   POST :11434/api/chat   … 返事を作る          │
-            │   │      ↓ 後処理（思考・特殊トークン・URL除去、文で切る）   │
-            │   ├─▶ TTSサーバー（tts_server.py）POST :18766/synthesize   │
-            │   │      ↓ wav（文ごと）                                    │
-            │   ├─▶ 独り言（ニュースRSS・気象庁・雑談の種・曲紹介）        │
-            │   └─▶ /avatar（SSE）… 声・口パク・表情・字幕・BGM・カード   │
-            └───────────────────────────────────────────────────────────────┘
-                                        │
-                                        ▼
-                     OBS ブラウザソース http://127.0.0.1:18765/avatar
+```mermaid
+flowchart TD
+    YT[YouTube等] --> OC[わんコメ]
+    OC -->|OneSDK| BR[onecomme-bridge テンプレート]
+    BR -->|POST :18765/comment| CTL
+    MIC[マイク] --> ML[mic_listener.py<br/>faster-whisper]
+    ML --> CTL
+
+    subgraph CTL[コントローラー run_controller.py / AITuber.exe]
+        Q[フィルタ・重複排除・優先度キュー・視聴者メモリ]
+        IDLE[独り言<br/>ニュースRSS・気象庁・雑談の種・曲紹介]
+        POST[後処理<br/>思考・特殊トークン・URL除去、文で切る]
+    end
+
+    Q -->|POST :11434/api/chat| OLL[Ollama<br/>返事を作る]
+    OLL --> POST
+    POST -->|POST :18766/synthesize| TTS[TTSサーバー tts_server.py]
+    TTS -->|wav（文ごと）| AV
+    IDLE --> Q
+    CTL -->|/avatar SSE<br/>声・口パク・表情・字幕・BGM・カード| AV[アバターページ]
+    AV --> OBS[OBS ブラウザソース<br/>127.0.0.1:18765/avatar]
 ```
 
 ### ファイル
