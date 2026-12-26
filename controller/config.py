@@ -25,6 +25,8 @@ DEFAULTS: dict[str, Any] = {
     "ollama_model": "aituber",
     # 空ならModelfileのSYSTEMをそのまま使う
     "system_prompt": "",
+    # 独り言・曲紹介・コメント返答のプロンプトに現在の時（時間帯）を付け、挨拶を時間帯に合わせる（v1.14）
+    "time_greeting_enabled": True,
     # 応答の先頭に付いてしまう話者名（「ハル: 」など）を消す名前の一覧。キャラ名を書く
     "speaker_names": [],
     # Qwen3の思考モードを切る（think: false）。古いOllamaで弾かれたら自動で外して再送する

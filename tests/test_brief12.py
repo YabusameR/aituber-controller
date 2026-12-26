@@ -351,7 +351,7 @@ class TestNewsLeadLLM(Base):
         ctl.idle.fetch = FakeFetch({google_news_url("札幌"): gnews(("札幌で初雪", "地元紙", "https://n/1"))})
         self.assertTrue(ctl.idle_tick(ctl._started_at + 10_000))
         self.assertTrue(ctl.wait_idle(5))
-        self.assertEqual(self.lead_spoken()[0], "ニュースです。札幌で初雪。地元紙の記事です。")
+        self.assertEqual(self.lead_spoken()[0], "ニュースです。札幌で初雪。")
         self.assertEqual(self.llm.summary_calls(), [])  # 見出しだけから膨らませない
 
     def test_prefetch_holds_formatted_lead(self):

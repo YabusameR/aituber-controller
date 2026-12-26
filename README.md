@@ -415,6 +415,7 @@ py -3 send_comment.py --status
 - 応答は後処理（思考タグ・Harmony の特殊トークン・ハッシュタグ・URL・話者名の除去、`max_reply_chars` で文単位に切る）してから、文ごとに TTS へ。1文目から鳴り始める。
 - 表情は応答文のキーワード・記号で normal / happy / surprised / sad / angry を判定（`expression_rules`）。口パクは wav の振幅エンベロープを事前に計算し、ページが**音声の再生位置**に合わせて口を開閉する。
 - LLM が失敗・タイムアウトした時は定型文（`fallback_replies`）を喋る。
+- 挨拶は時間帯に合わせる：コメント・マイクへの返答、独り言（先読み含む）、曲紹介のプロンプトの先頭に「（いまは21時台・夜。毎回挨拶しなくていいけど、挨拶するなら「こんばんは」で）」のような注記を付ける。朝（5〜10時）「おはよう」、昼（11〜17時）「こんにちは」、夜（18〜23時）「こんばんは」、深夜（0〜4時）「夜更かし」系。時刻は PC のローカル時刻。注記は会話履歴に残さず、system メッセージではなく user メッセージに入れる（Modelfile の SYSTEM を上書きしない）。`/say` とニュース概要の読み上げ整形には付けない。`time_greeting_enabled: false` で止まる。
 
 ### マイク入力（PTT）
 
@@ -442,7 +443,7 @@ py -3 send_comment.py --status
 - **先読み**：LLM の生成には数秒〜十数秒かかるので、LLM が空いている間（曲の再生中・喋っている最中など）に次の独り言を1件作っておき、無言が `idle_after_sec` に達したら待たずに喋る。コメントが来たら作りかけの生成は打ち切って返事を優先する。`idle_prefetch_ttl_sec`（既定600秒）を過ぎた候補は作り直す。
   - 先読みが失敗したら30秒おいて作り直す。続けて失敗するたびに 30→60→120→240→300秒（上限）と間隔を伸ばし、成功したら戻す（`idle_prefetch_retry_sec` / `idle_prefetch_retry_max_sec`）。曲が最後まで流れたら待ちを解いてすぐ作り直す（曲終わりに喋れるように）。ログ `idle_prefetch_error` に `failures`（連続失敗回数）・`retry_in_sec`。
 - **空応答の再試行**：LLM の返答が空（思考型モデルが `num_predict` を思考で使い切った時など。後処理で空になった時も含む）なら、同じプロンプトで `num_predict` を2倍にして1回だけやり直す。やり直しても空なら従来どおり失敗（コメント返答は定型文、独り言は黙って次回）。
-  - 対象：独り言（先読み含む）・コメント／マイクへの返事・曲紹介・ニュースの感想。接続失敗などの空以外の失敗はやり直さない。
+  - 対象：独り言（先読み含む）・コメント／マイクへの返事・曲紹介・ニュースの感想・ニュース概要の整形（やり直しても空なら原文を読む）。接続失敗などの空以外の失敗はやり直さない。
   - 2倍にする元の値：呼び出しの `num_predict`（長い独り言なら `idle_continuous_num_predict`）→ `ollama_options.num_predict` → `llm_base_num_predict`（既定 1024＝同梱 Modelfile の値）の順。
   - コンソールに「LLM空応答のため num_predict を N に増やして再試行」、ログに `llm_empty_retry`（`what`・`reason`・`num_predict`・`ok`）。`"llm_empty_retry": false` でやめる。
 
@@ -450,7 +451,9 @@ py -3 send_comment.py --status
 
 1. **概要読み上げ**：見出し＋要約の原文を LLM で読み上げ用に整え（2〜3文。原文に無い事実・数字・固有名詞は足さない、感想は入れない）、「ニュースです。」を付けて読む。
    - 整えた結果が空・失敗・長すぎ（150字超）・原文に無い数字を含む時は、原文の「ニュースです。見出し。要約（最大2文）」をそのまま読む。
-   - 要約の原文が無い記事（Googleニュースの多く）は、見出しから膨らませないよう LLM を使わず原文のまま。
+   - 要約の原文が無い記事（Googleニュースの多く）や、要約が見出しとほぼ同じ記事は、見出しから膨らませないよう LLM を使わず「ニュースです。見出し。」だけを読む。
+   - **読み上げ前の整形**：要約の**末尾だけ**から出典・媒体名の表記（「（◯◯）」「 - ◯◯」「｜◯◯」「Yahoo!」「◯◯の記事です」「続きを読む」、末尾の媒体名）を除く（本文の途中の括弧などは削らない）。要約の冒頭が見出しと重なっていれば続きから読み、1文目が見出しの言い換えならその文を飛ばす（同じ文を2回読まない）。「…」で切れた要約は最後の言い切った文までで終える（言い切った文が無ければ「、とのこと。」）。LLM の結果からも末尾の出典表記・「…」・同じ文の繰り返しを除く。
+   - 整形の LLM が空を返した時は、上の「空応答の再試行」と同じく `num_predict` を2倍にして1回だけやり直す。
    - 画面のカードは原文、音声は整えた版。先読みでも整えた1部目と2部目をセットで作っておく。
    - `idle_news_llm_summary: false` で常に原文の読み上げ。
 2. **感想＋呼びかけ**：LLM に「概要を繰り返さず感想を一言、最後はリスナーへの質問か呼びかけで締めて」と渡す。締めの方向は毎回変える。
@@ -504,6 +507,7 @@ AITuber/
 | `ollama_url` / `ollama_model` | `http://localhost:11434` / `aituber` | Ollama とモデル名 |
 | `system_prompt` | 空 | persona。空なら Modelfile の SYSTEM |
 | `speaker_names` | `[]` | 応答の先頭から消す話者名（キャラ名） |
+| `time_greeting_enabled` | true | 独り言・曲紹介・コメント返答のプロンプトに現在の時を付け、挨拶を時間帯に合わせる |
 | `ollama_think` | false | Ollama に `think: false` を送る（非対応なら自動で外して再送） |
 | `ollama_options` | `{}` | temperature などの上書き |
 | `llm_timeout_sec` | 30 | 超えたら定型文。思考型モデルは 120 程度に |
@@ -594,7 +598,7 @@ TTS サーバー（`127.0.0.1:18766`）：`POST /synthesize {text, style_caption
 py -3 -m unittest discover -s tests -t .
 ```
 
-Linux / macOS は `python3 -m unittest discover -s tests -t .`。偽の Ollama・偽の TTS・偽の時計・合成波形を使うので、Ollama・GPU・マイク・sounddevice・faster-whisper は不要です（約380件、1分強）。
+Linux / macOS は `python3 -m unittest discover -s tests -t .`。偽の Ollama・偽の TTS・偽の時計・合成波形を使うので、Ollama・GPU・マイク・sounddevice・faster-whisper は不要です（約400件、1分強）。
 
 ---
 

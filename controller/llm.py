@@ -63,6 +63,30 @@ def format_comment(name: str, text: str) -> str:
     return f"{name}: {text}"
 
 
+# 時間帯ごとの挨拶（v1.14）。(開始時, 終了時（含まない）, 時間帯名, 挨拶の方向)
+TIME_GREETINGS = (
+    (5, 11, "朝", "「おはよう」"),
+    (11, 18, "昼", "「こんにちは」"),
+    (18, 24, "夜", "「こんばんは」"),
+    (0, 5, "深夜", "「夜更かし」系（「遅くまでありがとう」「夜更かし仲間だね」など。「こんにちは」は使わない）"),
+)
+
+
+def time_band(hour: int) -> tuple[str, str]:
+    """時（0〜23）→ (時間帯名, 挨拶の方向)。朝5〜10時／昼11〜17時／夜18〜23時／深夜0〜4時。"""
+    h = int(hour) % 24
+    for start, end, band, greeting in TIME_GREETINGS:
+        if start <= h < end:
+            return band, greeting
+    return TIME_GREETINGS[-1][2], TIME_GREETINGS[-1][3]
+
+
+def time_greeting_note(hour: int) -> str:
+    """プロンプトの先頭に付ける現在時刻の注記。挨拶は必須にしない（するなら時間帯に合わせる）。"""
+    band, greeting = time_band(hour)
+    return f"（いまは{int(hour) % 24}時台・{band}。毎回挨拶しなくていいけど、挨拶するなら{greeting}で）"
+
+
 class OllamaClient:
     def __init__(
         self,

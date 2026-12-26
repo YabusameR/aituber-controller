@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import random
 import re
@@ -286,29 +287,112 @@ def _sentences(text: str) -> list[str]:
     return [x for x in re.findall(r"[^。！？!?]+[。！？!?]+", text)]
 
 
-def build_news_lead(title: str, summary: str = "", source: str = "") -> str:
-    """ニュース1部目（概要読み上げ）の原稿。見出し＋要約（最大2文）＋出典で2〜3文。LLMは使わない。"""
-    title = re.sub(r"\s+", " ", title or "").strip().rstrip("。.!！?？…")
-    parts = [f"{NEWS_LEAD_HEAD}{title}。"]
+# 概要の末尾に付いてくる出典・媒体名表記（v1.14）。末尾だけを繰り返し削る（本文の途中は触らない）
+_SOURCE_TAIL_RES = (
+    re.compile(r"\s*(?:続きを読む|全文を読む|もっと見る)\s*$"),
+    re.compile(r"\s*Yahoo!\s*(?:ニュース)?\s*(?:エキスパート)?\s*$", re.I),
+    re.compile(r"\s*[（(][^（）()。！？!?]{1,20}[）)]\s*$"),  # 「（関西テレビ）」
+    re.compile(r"(?:\s+[-－–—]|\s*[|｜])\s*[^-－–—|｜。！？!?]{1,30}[。.]?\s*$"),  # 「 - エキスパート。」「｜媒体名」
+    re.compile(r"、?\s*[^。！？!?、\s]{1,30}の記事です[。.]?\s*$"),  # 「Sakana AIの記事です。」
+)
+_DEDUPE_SKIP = set(" 　\t、。,.!！?？「」『』…・:：")
+
+
+def strip_source_tail(text: str, source: str = "") -> str:
+    """概要の末尾の出典・媒体名表記（「（関西テレビ） Yahoo!」「- エキスパート。Yahoo!」「◯◯の記事です。」等）を除く。"""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    src = re.sub(r"\s+", " ", source or "").strip()
+    while t:
+        before = t
+        if src and t.endswith(src) and len(t) > len(src):
+            t = t[: -len(src)].rstrip(" -－–—|｜")
+        for r in _SOURCE_TAIL_RES:
+            t = r.sub("", t).strip()
+        if t == before:
+            break
+    return t
+
+
+def _norm_index(text: str) -> tuple[str, list[int]]:
+    """比較用に空白・句読点を除いた文字列と、各文字の元の位置。"""
+    chars, pos = [], []
+    for i, ch in enumerate(unicodedata.normalize("NFKC", text)):
+        if ch in _DEDUPE_SKIP or ch.isspace():
+            continue
+        chars.append(ch)
+        pos.append(i)
+    return "".join(chars), pos
+
+
+def _paraphrase(title_n: str, sent_n: str) -> bool:
+    """1文目が見出しの言い換えか: 見出しの8割が文に含まれ、文の6割が見出し由来。"""
+    if not title_n or not sent_n:
+        return False
+    m = sum(b.size for b in difflib.SequenceMatcher(None, title_n, sent_n).get_matching_blocks())
+    return m >= len(title_n) * 0.8 and m >= len(sent_n) * 0.6
+
+
+def strip_title_overlap(title: str, body: str) -> str:
+    """概要の冒頭が見出しと重なっていれば、その部分を除いた続きを返す（ほぼ同じなら ""）。"""
+    body = unicodedata.normalize("NFKC", body or "")
+    tn, _ = _norm_index(title)
+    bn, pos = _norm_index(body)
+    if not tn or not bn:
+        return body.strip()
+    k = 0
+    while k < min(len(tn), len(bn)) and tn[k] == bn[k]:
+        k += 1
+    rest = None
+    if k == len(tn) or (k >= 8 and k >= len(tn) * 0.8):
+        rest = body[pos[k - 1] + 1:]  # 見出しと同じ所まで読み飛ばす
+    else:
+        sents = _sentences(body)
+        if sents and _paraphrase(tn, _norm_index(sents[0])[0]):
+            rest = body[len(sents[0]):]  # 1文目が見出しの言い換え
+    if rest is None:
+        return body.strip()
+    rest = rest.lstrip(" 　、。,.!！?？」』…")
+    if len(_norm_index(rest)[0]) < 5:
+        return ""  # 見出しとほぼ同じ
+    return rest.strip()
+
+
+def news_body(title: str, summary: str = "", source: str = "") -> str:
+    """読み上げに使う概要の本文: 出典表記を除き、見出しとの重複を除き、「…」の切り捨てを自然に終える。
+
+    見出しとほぼ同じ・何も残らない時は ""（見出しだけ読んで感想へ）。
+    """
     s = re.sub(r"\s+", " ", summary or "").strip()
-    if s and not _same_as_title(s, title, source):
-        cut = s.endswith("…")
-        s = s.rstrip("…").strip()
-        sents = _sentences(s)
-        if sents:
-            body = ""
-            for x in sents[:2]:
-                if body and len(body) + len(x) > LEAD_SUMMARY_MAX:
-                    break
-                body += x
-        elif cut or len(s) > LEAD_SUMMARY_MAX:
-            body = _shorten(s, LEAD_SUMMARY_MAX).rstrip("…") + "、とのこと。"
-        else:
-            body = s + "。"
-        parts.append(_shorten(body, LEAD_SUMMARY_MAX + 10))
-    elif source:
-        parts.append(f"{source}の記事です。")
-    return "".join(parts)
+    cut = bool(re.search(r"(?:…|\.\.\.)$", s))
+    s = re.sub(r"(?:…|\.\.\.)+$", "", s).strip()
+    s = strip_source_tail(s, source)
+    if not s or _same_as_title(s, title, source):
+        return ""
+    s = strip_title_overlap(title, s)
+    if not s:
+        return ""
+    if not cut and s[-1] not in "。！？!?":
+        s = s.rstrip("、,") + "。"  # 出典を除いた後の句点なしの最後の文も読む
+    sents = _sentences(s)
+    if sents:
+        body = ""
+        for x in sents[:2]:
+            if body and len(body) + len(x) > LEAD_SUMMARY_MAX:
+                break
+            body += x
+        return _shorten(body, LEAD_SUMMARY_MAX + 10).rstrip("…")
+    if cut or len(s) > LEAD_SUMMARY_MAX:
+        return _shorten(s, LEAD_SUMMARY_MAX).rstrip("…").rstrip("、,") + "、とのこと。"
+    return s.rstrip("、,") + "。"
+
+
+def build_news_lead(title: str, summary: str = "", source: str = "") -> str:
+    """ニュース1部目（概要読み上げ）の原稿。見出し＋要約の続き（最大2文）。LLMは使わない。
+
+    出典表記は読まない（v1.14）。要約が見出しとほぼ同じなら見出しだけ。
+    """
+    title = re.sub(r"\s+", " ", title or "").strip().rstrip("。.!！?？…")
+    return f"{NEWS_LEAD_HEAD}{title}。{news_body(title, summary, source)}"
 
 
 NEWS_LEAD_HEAD = "ニュースです。"
@@ -336,6 +420,22 @@ def _digits(text: str) -> set[str]:
     return set(re.findall(r"\d+(?:[.,]\d+)*", unicodedata.normalize("NFKC", text or "")))
 
 
+def _drop_repeated_sentences(text: str) -> str:
+    """同じ文（空白・句読点を除いて同じ）を2回目以降は読まない。"""
+    sents = _sentences(text)
+    if not sents:
+        return text
+    tail = text[len("".join(sents)):]
+    seen, out = set(), []
+    for x in sents:
+        key = _norm_index(x)[0]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(x)
+    return "".join(out) + tail
+
+
 def clean_news_summary(raw: str, title: str, summary: str, source: str = "") -> tuple[str, str]:
     """LLM の整形結果を確かめて (読み上げ原稿, "") を返す。使えなければ ("", 理由)。
 
@@ -346,12 +446,15 @@ def clean_news_summary(raw: str, title: str, summary: str, source: str = "") -> 
     if len(t) >= 2 and t[0] in "「『\"" and t[-1] in "」』\"":
         t = t[1:-1].strip()
     t = re.sub(r"^(?:ニュースです[。！!、,]?\s*)+", "", t).strip()
+    t = re.sub(r"(?:…|\.\.\.)+$", "", t).strip()
+    t = strip_source_tail(t, source)
     if not t or not re.search(r"\w", t):
         return "", "empty"
     if t[-1] not in "。！？!?":
         t += "。"
     if len(t) > NEWS_LLM_LEAD_MAX:
         return "", "too_long"
+    t = _drop_repeated_sentences(t)  # 同じ文を2回読まない（v1.14）
     # 数字は原文にあるものだけ（金額・日付・人数を作らせない）
     src = _digits(f"{title} {summary} {source}")
     for d in _digits(t):

@@ -18,6 +18,7 @@ import logging
 import os
 import queue
 import random
+import re
 import threading
 import time
 from collections import deque
@@ -32,11 +33,13 @@ from .idle import (
     clean_news_summary,
     effective_idle_timing,
     is_continuous,
+    news_body,
     seconds_until_next,
     should_talk,
+    strip_source_tail,
 )
 from .media import MediaManager, build_song_end_text, make_backend
-from .llm import ChatHistory, LLMCancelled, LLMEmpty, LLMError, format_comment
+from .llm import ChatHistory, LLMCancelled, LLMEmpty, LLMError, format_comment, time_greeting_note
 from .textproc import postprocess_reply, split_sentences, strip_emoji
 from .viewers import ViewerMemory, build_note
 
@@ -107,6 +110,8 @@ class Controller:
         self.tts = tts
         self.player = player
         self.clock = clock
+        # 挨拶の時間帯に使う現在の時（0〜23）。テストで差し替える
+        self.now_hour = lambda: time.localtime().tm_hour
         self.filter = CommentFilter(cfg, clock=clock)
         self.queue = CommentQueue(int(cfg.get("queue_max", 20)))
         self.history = ChatHistory(int(cfg.get("history_turns", 6)))
@@ -413,6 +418,12 @@ class Controller:
                 # 履歴には注記なしの形で残す（注記の言い回しを真似させない）
                 c.history_text = c.history_text or user_msg
                 user_msg = c.viewer_note + user_msg
+            if c.kind in ("comment", "idle"):
+                # 時間帯の挨拶（v1.14）。履歴には残さない（古い時刻が混ざらないように）
+                note = self._time_note()
+                if note:
+                    c.history_text = c.history_text or user_msg
+                    user_msg = note + user_msg
             messages = self.history.build_messages(user_msg, self.cfg.get("system_prompt", ""))
             long_idle = self._long_idle(c.kind, c.media)
             try:
@@ -615,6 +626,12 @@ class Controller:
         if options and _accepts_options(fn):
             return fn(*args, options=options)
         return fn(*args)
+
+    def _time_note(self) -> str:
+        """現在の時と時間帯の注記（v1.14）。time_greeting_enabled=false なら空。"""
+        if not self.cfg.get("time_greeting_enabled", True):
+            return ""
+        return time_greeting_note(self.now_hour())
 
     @staticmethod
     def _llm_what(c: Comment) -> str:
@@ -851,7 +868,7 @@ class Controller:
             m = self.idle.pick(exclude=("song",))  # 通信あり。song は先読みしない（紹介→再生の流れを崩さない）
             if cancel.is_set() or self._stop.is_set():
                 raise LLMCancelled("取り消し")
-            messages = self.history.build_messages(m.prompt, self.cfg.get("system_prompt", ""))
+            messages = self.history.build_messages(self._time_note() + m.prompt, self.cfg.get("system_prompt", ""))
             long_idle = self._long_idle("idle", m.key if m.source == "song" else "")
             reply = self._chat_reply(
                 messages, self._reply_limit(long_idle), cancel, options=self._idle_llm_options(long_idle),
@@ -898,32 +915,46 @@ class Controller:
         """ニュース1部目（概要）を、見出し＋要約原文から LLM で読み上げ用に整える（v1.10）。
 
         無効・要約原文が無い・失敗・空・長すぎ・原文に無い数字 → 原文の lead をそのまま返す。
+        要約から出典表記を除き、見出しとほぼ同じなら LLM を使わず見出しだけの lead のまま（v1.14）。
+        空応答は num_predict を2倍にして1回だけやり直す（v1.14。v1.13 の空応答の再試行と同じ仕組み）。
         cancel が立ったら LLMCancelled を投げる（先読みの取り消し）。
         """
         if not lead or not card or not self.cfg.get("idle_news_llm_summary", True):
             return lead
         title = str(card.get("title") or "")
-        summary = str(card.get("summary") or "").rstrip("…").strip()
         source = str(card.get("source") or "")
-        if not title or not summary:
-            return lead  # 見出しだけから膨らませない（事実を足させない）
+        raw_summary = str(card.get("summary") or "").strip()
+        summary = strip_source_tail(re.sub(r"(?:…|\.\.\.)+$", "", raw_summary).strip(), source)
+        if not title or not summary or not news_body(title, raw_summary, source):
+            return lead  # 見出しだけから膨らませない（事実を足させない）。見出しと同じ要約も同じ
         t0 = time.monotonic()
         messages = [{"role": "user", "content": build_news_summary_prompt(title, summary, source)}]
-        try:
-            chat_cancellable = getattr(self.llm, "chat_cancellable", None)
-            if cancel is not None and chat_cancellable is not None:
-                raw = chat_cancellable(messages, cancel)
-            else:
-                raw = self.llm.chat(messages)
-        except LLMCancelled:
-            raise
-        except Exception as e:  # 整形できなくても原文で読む
-            log.warning("ニュース概要の整形に失敗: %s", e)
-            self.events.write("news_lead_llm", ok=False, reason="error", error=str(e), title=title)
-            return lead
-        if cancel is not None and cancel.is_set():
-            raise LLMCancelled("取り消し")
-        text, reason = clean_news_summary(raw, title, summary, source)
+        options: dict | None = None
+        retried = 0
+        text, reason = "", "empty"
+        for attempt in range(2):
+            try:
+                raw = self._llm_chat(messages, cancel, options=options)
+            except LLMCancelled:
+                if cancel is None:
+                    return lead
+                raise
+            except LLMEmpty:
+                raw = ""
+            except Exception as e:  # 整形できなくても原文で読む
+                log.warning("ニュース概要の整形に失敗: %s", e)
+                self.events.write("news_lead_llm", ok=False, reason="error", error=str(e), title=title)
+                return lead
+            if cancel is not None and cancel.is_set():
+                raise LLMCancelled("取り消し")
+            text, reason = clean_news_summary(raw, title, summary, source)
+            if reason != "empty" or attempt or not self.cfg.get("llm_empty_retry", True) or self._stop.is_set():
+                break
+            retried = self._base_num_predict(None) * 2
+            options = {"num_predict": retried}
+            log.warning("LLM空応答のため num_predict を %d に増やして再試行（news_lead: 整形後に空）", retried)
+        if retried:
+            self.events.write("llm_empty_retry", what="news_lead", reason="empty", num_predict=retried, ok=bool(text))
         ms = int((time.monotonic() - t0) * 1000)
         if not text:
             self.events.write("news_lead_llm", ok=False, reason=reason, raw=str(raw)[:300], title=title, llm_ms=ms)

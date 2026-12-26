@@ -129,7 +129,8 @@ class Base(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="aituber_prefetch_"))
         make_dirs(self.tmp, bgm=[], songs=["2026-12-01_ベジタブルラブ.mp3"])
         (self.tmp / "config.json").write_text(
-            json.dumps({"sentence_gap_sec": 0, "audio_output": "local", "user_cooldown_sec": 0}), encoding="utf-8"
+            # 時間帯の注記は tests/test_brief17_greeting.py で確かめる
+            json.dumps({"sentence_gap_sec": 0, "audio_output": "local", "user_cooldown_sec": 0, "time_greeting_enabled": False}), encoding="utf-8"
         )
         self.ctl = None
         self.srv = None

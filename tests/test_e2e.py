@@ -45,8 +45,9 @@ class Harness:
     def __init__(self, llm=None, tts=None, realtime=False, **overrides):
         self.tmp = Path(tempfile.mkdtemp(prefix="aituber_test_"))
         cfg_path = self.tmp / "config.json"
-        # 視聴者メモリの注記は tests/test_viewers.py で確かめる（ここでは本文をそのまま見たいので切る）
-        base = {"user_cooldown_sec": 0, "sentence_gap_sec": 0, "port": 0, "viewer_memory_enabled": False}
+        # 視聴者メモリの注記は tests/test_viewers.py、時間帯の注記は tests/test_brief17_greeting.py で確かめる（ここでは本文をそのまま見たいので切る）
+        base = {"user_cooldown_sec": 0, "sentence_gap_sec": 0, "port": 0, "viewer_memory_enabled": False,
+                "time_greeting_enabled": False}
         base.update(overrides)
         cfg_path.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")
         self.cfg = load_config(cfg_path)

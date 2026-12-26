@@ -218,10 +218,11 @@ class TestNewsTwoParts(unittest.TestCase):
         lead = build_news_lead("札幌で初雪", "札幌地方気象台は26日、初雪を観測しました。平年より遅い観測です。3文目は読まない。", "NHK")
         self.assertEqual(lead, "ニュースです。札幌で初雪。札幌地方気象台は26日、初雪を観測しました。平年より遅い観測です。")
 
-    def test_lead_without_summary_uses_source(self):
-        self.assertEqual(build_news_lead("新型スマホが発売", "", "ITmedia"), "ニュースです。新型スマホが発売。ITmediaの記事です。")
+    def test_lead_without_summary_reads_title_only(self):
+        # v1.14: 「◯◯の記事です。」は読まない
+        self.assertEqual(build_news_lead("新型スマホが発売", "", "ITmedia"), "ニュースです。新型スマホが発売。")
         self.assertEqual(build_news_lead("新型スマホが発売 ", "新型スマホが発売 ITmedia", "ITmedia"),
-                         "ニュースです。新型スマホが発売。ITmediaの記事です。")
+                         "ニュースです。新型スマホが発売。")
 
     def test_lead_truncated_summary(self):
         lead = build_news_lead("見出し", "句点のない長い要約" * 20 + "…")
@@ -298,9 +299,9 @@ class TestControllerTwoParts(unittest.TestCase):
         self.assertTrue(ctl.wait_idle(5))
         u = self.events("utterance")[0]
         texts = [s["text"] for s in u["sentences"]]
-        self.assertEqual(texts[:3], ["ニュースです。", "札幌で初雪。", "地元紙の記事です。"])  # 1部: 概要読み上げ
-        self.assertIn("みんなのとこは雪降ってる？", "".join(texts[3:]))  # 2部: 感想＋呼びかけ
-        self.assertEqual(u["lead"], "ニュースです。札幌で初雪。地元紙の記事です。")
+        self.assertEqual(texts[:2], ["ニュースです。", "札幌で初雪。"])  # 1部: 概要読み上げ（出典は読まない）
+        self.assertIn("みんなのとこは雪降ってる？", "".join(texts[2:]))  # 2部: 感想＋呼びかけ
+        self.assertEqual(u["lead"], "ニュースです。札幌で初雪。")
         # LLM には2部目（感想＋呼びかけ）だけを作らせる
         self.assertIn("概要を読み上げたところ: 札幌で初雪", self.llm.calls[0][-1]["content"])
         # カードは1部目の頭で出る

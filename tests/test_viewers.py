@@ -154,7 +154,8 @@ class ControllerViewerTest(unittest.TestCase):
 
     def make(self, **over):
         (self.tmp / "config.json").write_text("{}", encoding="utf-8")
-        base = {"user_cooldown_sec": 0, "sentence_gap_sec": 0, "idle_talk_enabled": False, "duplicate_text_window_sec": 0}
+        base = {"user_cooldown_sec": 0, "sentence_gap_sec": 0, "idle_talk_enabled": False, "duplicate_text_window_sec": 0,
+                "time_greeting_enabled": False}  # 時間帯の注記は tests/test_brief17_greeting.py で確かめる
         base.update(over)
         cfg = load_config(self.tmp / "config.json", overrides=base)
         self.llm = MockLLM()
