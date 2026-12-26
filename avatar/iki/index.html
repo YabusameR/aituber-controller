@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ikiビューア</title>
+<style>
+  body { margin:0; font-family:system-ui,sans-serif; background:#1c2430; color:#e8edf4;
+         display:flex; height:100vh; }
+  #stage { flex:1; display:flex; align-items:center; justify-content:center;
+           background:radial-gradient(circle at 50% 35%, #33415a, #1c2430 75%); }
+  canvas { height:min(96vh, 128vw); aspect-ratio: 3/4; }
+  #panel { width:250px; padding:14px; overflow-y:auto; background:#141a23; }
+  h2 { font-size:13px; margin:16px 0 6px; color:#9fb4cc; }
+  button { background:#2b3a50; color:#e8edf4; border:1px solid #41546f; border-radius:8px;
+           padding:6px 10px; margin:2px; cursor:pointer; font-size:13px; }
+  button:hover { background:#37506f; }
+  button.on { background:#4d7cb8; }
+  label { display:block; font-size:12px; margin:8px 0 2px; color:#c4d2e4; }
+  input[type=range] { width:100%; }
+  .hint { font-size:11px; color:#8496ad; line-height:1.5; }
+  /* AITuber連携（?embed=1）: 操作パネルを隠し、背景を透過（OBSブラウザソース用） */
+  body.embed { background:transparent; }
+  body.embed #panel { display:none; }
+  body.embed #stage { background:none; }
+  body.embed canvas { height:min(100vh, 133vw); }
+</style>
+<script type="importmap">
+{ "imports": { "@ikijs/engine": "./lib/engine.mjs", "@ikijs/format": "./lib/format.mjs" } }
+</script>
+</head>
+<body>
+<div id="stage"><canvas id="cv" width="900" height="1200"></canvas></div>
+<div id="panel">
+  <h2>表情</h2>
+  <div id="exprs"></div>
+  <h2>モーション</h2>
+  <div id="motions"></div>
+  <h2>口パク</h2>
+  <label>テスト用スライダー <span id="mouthVal">0</span></label>
+  <input type="range" id="mouth" min="0" max="1" step="0.01" value="0">
+  <button id="mic">マイクで口パク開始</button>
+  <h2>手動パラメータ</h2>
+  <label><input type="checkbox" id="follow" checked> マウス追従</label>
+  <label>AngleX <span data-v="ParamAngleX"></span></label>
+  <input type="range" data-p="ParamAngleX" min="-30" max="30" step="0.5" value="0">
+  <label>AngleY <span data-v="ParamAngleY"></span></label>
+  <input type="range" data-p="ParamAngleY" min="-30" max="30" step="0.5" value="0">
+  <label>AngleZ <span data-v="ParamAngleZ"></span></label>
+  <input type="range" data-p="ParamAngleZ" min="-30" max="30" step="0.5" value="0">
+  <label>体の傾き <span data-v="ParamBodyAngleZ"></span></label>
+  <input type="range" data-p="ParamBodyAngleZ" min="-10" max="10" step="0.5" value="0">
+  <label>頭の大きさ <span data-v="ParamHeadScale">1.00</span></label>
+  <input type="range" data-p="ParamHeadScale" min="0.7" max="1" step="0.01" value="1">
+  <p class="hint">マウスを動かすと視線と顔が追従。自動で瞬き・呼吸・髪/耳/尻尾の揺れが入ります。</p>
+</div>
+<script type="module">
+import { IkiPlayer, IkiMotion } from "@ikijs/engine";
+import { loadIkiModel, StandardParameter as SP } from "@ikijs/format";
+
+const q = new URLSearchParams(location.search);
+if (q.get("embed")) document.body.classList.add("embed");
+const canvas = document.getElementById("cv");
+const player = new IkiPlayer(canvas);
+const model = loadIkiModel(await (await fetch("./model.iki.json")).text());
+const res = await player.load(model);
+if (res.failedTextures.length) console.warn("failed textures", res.failedTextures);
+const motion = new IkiMotion(model,
+  (id) => player.getParameter(id), (id, v) => player.setParameter(id, v));
+
+const fixed = {};
+if (q.get("pose")) for (const kv of q.get("pose").split(",")) {
+  const [k, v] = kv.split(":"); fixed[k] = parseFloat(v);
+}
+if (q.get("expr")) motion.playExpression(q.get("expr"));
+
+let mouthTest = 0, micLevel = null;
+let cueMouth = null; // AITuber連携: 外から指示された口の開き（null なら従来どおり）
+
+// Own blink: the engine's envelope closes in 60ms (3-4 frames -- a
+// shutter snap). Human/anime blink: ~90ms close, brief hold, ~170ms
+// open with ease-out. Both eyes share one envelope (exact sync), and
+// the active expression's EyeOpen multiply factor is applied on top
+// so sleepy/grumpy lids stay put instead of drifting with idle noise.
+let activeExprId = q.get("expr") || null;
+const exprEyeFactor = (side) => {
+  const e = model.expressions.find((x) => x.id === activeExprId);
+  if (!e) return 1;
+  const p = e.parameters.find((x) => x.parameter === "ParamEye" + side + "Open");
+  return p ? p.value : 1;
+};
+let blinkStart = -1, nextBlink = performance.now() + 1800, doubleBlink = false;
+const BLINK_CLOSE = 90, BLINK_HOLD = 40, BLINK_OPEN = 170;
+const blinkValue = (now) => {
+  if (blinkStart < 0 && now >= nextBlink) blinkStart = now;
+  if (blinkStart < 0) return 1;
+  const t = now - blinkStart;
+  if (t < BLINK_CLOSE) { const u = t / BLINK_CLOSE; return 1 - u * u * (3 - 2 * u); }
+  if (t < BLINK_CLOSE + BLINK_HOLD) return 0;
+  if (t < BLINK_CLOSE + BLINK_HOLD + BLINK_OPEN) {
+    const u = (t - BLINK_CLOSE - BLINK_HOLD) / BLINK_OPEN;
+    return 1 - Math.pow(1 - u, 3);
+  }
+  blinkStart = -1;
+  doubleBlink = !doubleBlink && Math.random() < 0.15;
+  nextBlink = now + (doubleBlink ? 90 : 2200 + Math.random() * 3300);
+  return 1;
+};
+
+const tick = (now) => {
+  if (!q.get("pose")) motion.update(now);
+  if (!q.get("pose")) {
+    const bv = blinkValue(now);
+    player.setParameter("ParamEyeLOpen", bv * exprEyeFactor("L"));
+    player.setParameter("ParamEyeROpen", bv * exprEyeFactor("R"));
+  }
+  for (const [k, v] of Object.entries(fixed)) player.setParameter(k, v);
+  const m = cueMouth !== null ? cueMouth : (micLevel !== null ? micLevel : mouthTest);
+  if (!("ParamMouthOpenY" in fixed)) player.setParameter(SP.MouthOpen, m);
+  requestAnimationFrame(tick);
+};
+requestAnimationFrame(tick);
+player.start();
+window.__ready = true;
+
+const follow = document.getElementById("follow");
+if (q.get("embed")) follow.checked = false; // 埋め込み時はマウス追従しない（視線はidleの自動）
+addEventListener("pointermove", (e) => {
+  if (!follow.checked) return;
+  const r = canvas.getBoundingClientRect();
+  const x = ((e.clientX - r.left) / r.width) * 2 - 1;
+  const y = -(((e.clientY - r.top) / r.height) * 2 - 1);
+  motion.setGazeTarget(Math.max(-1, Math.min(1, x * 1.4)),
+                       Math.max(-1, Math.min(1, y * 1.4)));
+});
+follow.addEventListener("change", () => { if (!follow.checked) motion.clearGazeTarget(); });
+
+const exprBox = document.getElementById("exprs");
+let activeExpr = null;
+for (const e of model.expressions) {
+  const b = document.createElement("button");
+  b.textContent = e.description;
+  b.onclick = () => {
+    if (activeExpr === e.id) { motion.stopExpression(); activeExpr = null; }
+    else { motion.playExpression(e.id); activeExpr = e.id; }
+    activeExprId = activeExpr;
+    for (const c of exprBox.children) c.classList.toggle("on", c === b && activeExpr);
+  };
+  exprBox.appendChild(b);
+}
+const motBox = document.getElementById("motions");
+for (const [group, clips] of Object.entries(model.motions)) {
+  const b = document.createElement("button");
+  b.textContent = clips[0].description;
+  b.onclick = () => motion.playMotion(group, 0);
+  motBox.appendChild(b);
+}
+
+const mouthSlider = document.getElementById("mouth");
+mouthSlider.oninput = () => {
+  mouthTest = parseFloat(mouthSlider.value);
+  document.getElementById("mouthVal").textContent = mouthTest.toFixed(2);
+};
+
+document.getElementById("mic").onclick = async (ev) => {
+  if (micLevel !== null) { micLevel = null; ev.target.textContent = "マイクで口パク開始"; return; }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const ctx = new AudioContext();
+  const src = ctx.createMediaStreamSource(stream);
+  const an = ctx.createAnalyser(); an.fftSize = 512;
+  src.connect(an); // analyser only, never ctx.destination
+  const buf = new Float32Array(an.fftSize);
+  micLevel = 0;
+  ev.target.textContent = "マイク停止";
+  const loop = () => {
+    if (micLevel === null) { stream.getTracks().forEach(t => t.stop()); ctx.close(); return; }
+    an.getFloatTimeDomainData(buf);
+    let rms = 0; for (const s of buf) rms += s * s;
+    rms = Math.sqrt(rms / buf.length);
+    micLevel = Math.max(0, Math.min(1, (rms - 0.01) * 9));
+    requestAnimationFrame(loop);
+  };
+  loop();
+};
+
+for (const s of document.querySelectorAll("input[data-p]")) {
+  s.oninput = () => {
+    fixed[s.dataset.p] = parseFloat(s.value);
+    document.querySelector('span[data-v="' + s.dataset.p + '"]').textContent = s.value;
+  };
+}
+
+// --- AITuber連携（cue受け口）。同一オリジンの親ページ（コントローラーの /avatar）から呼ぶ。
+// 口: tick() の最後に setParameter(MouthOpen) するので、表情の口より優先される（engineの想定どおり）。
+// 表情: ボタンと同じ処理（playExpression / stopExpression と瞬きの係数 activeExprId）。
+window.ikiCue = {
+  expressions: model.expressions.map((e) => e.id),
+  motions: Object.keys(model.motions),
+  setMouth(v) {
+    cueMouth = v === null || v === undefined ? null : Math.max(0, Math.min(1, Number(v) || 0));
+  },
+  setExpression(id) {
+    if (!id) { motion.stopExpression(); activeExpr = null; }
+    else if (motion.playExpression(id)) activeExpr = id;
+    else return false;
+    activeExprId = activeExpr;
+    for (const c of exprBox.children) c.classList.remove("on");
+    const i = model.expressions.findIndex((e) => e.id === activeExpr);
+    if (i >= 0) exprBox.children[i].classList.add("on");
+    return true;
+  },
+  playMotion(group, index = 0) { return motion.playMotion(group, index); },
+  getParameter(id) { return player.getParameter(id); },
+};
+window.__ikiCueReady = true;
+</script>
+</body>
+</html>

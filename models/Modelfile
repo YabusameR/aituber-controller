@@ -1,0 +1,19 @@
+# AITuber 頭脳LLM — Ollama用 Modelfile（LLM-jp-4.2-8b-thinking の例）
+# 使い方: このファイルと同じフォルダに GGUF を置いて、
+#   ollama create aituber -f Modelfile
+#   ollama run aituber "こんばんは！"
+# GGUF: Hugging Face llm-jp/llm-jp-4.2-8b-thinking-GGUF の llm-jp-4.2-8b-thinking-Q4_K_M.gguf（Apache-2.0）
+# 別のGGUFを使う時は FROM のファイル名だけ合わせる。
+# GGUFのチャットテンプレートをそのまま使うため TEMPLATE は指定しないこと。
+
+FROM ./llm-jp-4.2-8b-thinking-Q4_K_M.gguf
+
+# キャラ設定は config.json の system_prompt で上書きできる（persona_prompt.md を参照）。
+SYSTEM """あなたは配信者のAIキャラクター。視聴者のコメントに日本語で雑談として返す。1回の返しは1〜3文の短さが基本。"""
+
+PARAMETER temperature 0.8
+PARAMETER top_p 0.95
+PARAMETER repeat_penalty 1.15
+PARAMETER num_ctx 4096
+# 思考（thinking）にもトークンを使うので、返事が空になるなら増やす（README「トラブルシューティング」）
+PARAMETER num_predict 1024

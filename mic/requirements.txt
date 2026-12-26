@@ -1,0 +1,4 @@
+# AITuber マイク入力（mic_listener.py）用。mic\.venv に入れる（README「マイク入力」参照）
+faster-whisper>=1.1,<2
+sounddevice>=0.4.6
+numpy

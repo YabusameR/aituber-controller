@@ -1,0 +1,51 @@
+# 個人設定（config.example.json をコピーして作る）
+config.json
+config.json.new
+
+# 実行時に作られるもの
+logs/
+out/
+viewers.json
+subtitle.txt
+current_comment.txt
+*.log
+*.jsonl
+
+# 音源（BGM・自分の曲）
+bgm/
+songs/
+
+# モデル・重み・大きな素材
+models/*
+!models/Modelfile
+*.gguf
+*.safetensors
+*.pth
+*.bin
+ollama/
+ollama-models/
+tts/
+avatar/iki/model.iki.json
+avatar/iki/*.png
+avatar/iki/layers/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+mic/.venv/
+.build-venv/
+
+# ビルド成果物
+build/
+dist/
+dist-package/
+*.exe
+*.spec
+
+# OS・エディタ
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

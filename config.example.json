@@ -1,0 +1,241 @@
+{
+  "_説明": "AITuber 設定の例。config.json にコピーして自分の環境に合わせる（config.json は .gitignore 済み）。書いていない項目は既定値。詳しくは README.md の「config主要項目」。",
+  "host": "127.0.0.1",
+  "port": 18765,
+  "cors_origins": [
+    "http://localhost:11180",
+    "http://127.0.0.1:11180"
+  ],
+  "ollama_url": "http://localhost:11434",
+  "ollama_model": "aituber",
+  "system_prompt": "あなたは「ハル」。ゲームと新しいガジェットが好きな、明るい配信者のAIキャラクター。配信で視聴者のコメントと、配信者本人のマイク発言に、日本語で雑談として返す。1回の返しは1〜3文、合計120文字以内。相手の言葉をそのまま繰り返さず、感想・ツッコミ・質問返しのどれかを入れる。分からないことは分からないと言い、事実を作らない。絵文字・顔文字は使わない。「配信者（マイク）:」で始まる入力は配信者本人からの話しかけなので、相方として返す。口調はくだけた話し言葉（〜だね、〜じゃん、〜かも）。丁寧語は使わないが、相手を馬鹿にしない。",
+  "speaker_names": [
+    "ハル"
+  ],
+  "ollama_think": false,
+  "ollama_keep_alive": "30m",
+  "ollama_options": {
+    "temperature": 0.85,
+    "top_p": 0.92,
+    "repeat_penalty": 1.2
+  },
+  "llm_timeout_sec": 120,
+  "history_turns": 6,
+  "fallback_replies": [
+    "ごめん、ちょっと頭が回ってなかった、もう一回言ってもらっていい？",
+    "あれ、いま一瞬ぼーっとしてたわ、ごめんごめん。",
+    "ちょっと考えがまとまらんかった、また拾わせて！"
+  ],
+  "max_reply_chars": 120,
+  "max_sentence_chars": 60,
+  "min_sentence_chars": 4,
+  "tts_url": "http://127.0.0.1:18766",
+  "tts_timeout_sec": 60,
+  "tts_style_caption": "",
+  "audio_out_dir": "out",
+  "audio_keep_files": 30,
+  "sentence_gap_sec": 0.15,
+  "subtitle_path": "subtitle.txt",
+  "subtitle_clear_on_end": true,
+  "comment_subtitle_path": "current_comment.txt",
+  "log_dir": "logs",
+  "recent_utterances": 10,
+  "queue_max": 20,
+  "max_comment_age_sec": 180,
+  "max_comment_chars": 120,
+  "drop_urls": true,
+  "ng_words": [
+    "死ね",
+    "殺す"
+  ],
+  "ng_users": [],
+  "user_cooldown_sec": 20,
+  "flood_window_sec": 30,
+  "flood_max_posts": 4,
+  "duplicate_text_window_sec": 120,
+  "owner_bypass_filters": true,
+  "mock_tts_sec_per_char": 0.08,
+  "mock_tts_max_sec": 6.0,
+  "audio_output": "browser",
+  "mic_interrupt": "sentence",
+  "avatar_renderer": "auto",
+  "avatar_iki_dir": "avatar/iki",
+  "avatar_expression_map": {
+    "normal": "",
+    "happy": "smile",
+    "surprised": "surprised",
+    "sad": "sleepy",
+    "angry": "grumpy"
+  },
+  "avatar_expression_motion": {
+    "surprised": "bounce"
+  },
+  "avatar_expression_hold_sec": 1.5,
+  "avatar_subtitle": true,
+  "avatar_envelope_fps": 50,
+  "expression_rules": [
+    {
+      "expression": "surprised",
+      "keywords": [
+        "！？",
+        "!?",
+        "？！",
+        "えっ",
+        "えぇ",
+        "まじ",
+        "マジ",
+        "びっくり",
+        "うそ",
+        "嘘やろ",
+        "すげ",
+        "すご"
+      ]
+    },
+    {
+      "expression": "happy",
+      "keywords": [
+        "笑",
+        "ｗｗ",
+        "ww",
+        "草",
+        "嬉し",
+        "うれし",
+        "楽し",
+        "たのし",
+        "ありがと",
+        "最高",
+        "いいね",
+        "やった",
+        "好き",
+        "♪",
+        "ふふ",
+        "はは"
+      ]
+    },
+    {
+      "expression": "sad",
+      "keywords": [
+        "悲し",
+        "かなし",
+        "寂し",
+        "さみし",
+        "残念",
+        "泣",
+        "つら",
+        "しんど",
+        "ごめん",
+        "すまん",
+        "しょんぼり"
+      ]
+    },
+    {
+      "expression": "angry",
+      "keywords": [
+        "怒",
+        "むか",
+        "ムカ",
+        "許さ",
+        "なんでやねん",
+        "いい加減",
+        "ぷんぷん"
+      ]
+    }
+  ],
+  "idle_weather_area": "230000",
+  "idle_news_queries": [
+    "VTuber",
+    "生成AI OR AI",
+    "名古屋",
+    "グルメ 新商品",
+    "期間限定 商品",
+    "ガジェット"
+  ],
+  "_idle_説明": "idle_weather_area（気象庁の府県予報区コード。230000＝愛知県）と idle_news_queries の「名古屋」は設定例。自分の地域に変える",
+  "launcher": {
+    "_説明": "AITuber.exe（1個起動ランチャー）用。パスは AITuber.exe のあるフォルダ基準。README の「1個起動」を参照。",
+    "ollama_exe": "",
+    "ollama_models_dir": "ollama-models",
+    "modelfile": "models/Modelfile",
+    "existing_ollama": "use",
+    "ollama_start_timeout_sec": 60,
+    "ollama_create_timeout_sec": 1800,
+    "tts_python": "",
+    "tts_server_script": "tts_server.py",
+    "tts_code_dir": "tts/code",
+    "tts_checkpoint": "tts/model/Irodori-TTS-v5-Small/model.safetensors",
+    "tts_codec_repo": "tts/model/Semantic-DACVAE-Japanese-32dim/weights.pth",
+    "tts_ref_wavs": [
+      "tts/voice/01.wav",
+      "tts/voice/02.wav",
+      "tts/voice/03.wav"
+    ],
+    "tts_device": "cuda",
+    "tts_extra_args": [
+      "--warmup"
+    ],
+    "tts_ready_timeout_sec": 600,
+    "controller_ready_timeout_sec": 30,
+    "controller_extra_args": [],
+    "stop_timeout_sec": 8,
+    "mic_python": "",
+    "mic_script": "mic_listener.py"
+  },
+  "mic": {
+    "_説明": "マイク入力（mic_listener.py、mic/.venv で動く）。README の「マイク入力」を参照。",
+    "enabled": true,
+    "mode": "ptt",
+    "ptt_key": "F9",
+    "device": "",
+    "sample_rate": 16000,
+    "frame_ms": 30,
+    "owner_name": "配信者（マイク）",
+    "whisper_model": "small",
+    "whisper_model_dir": "models/whisper",
+    "whisper_device": "cuda",
+    "whisper_compute_type": "float16",
+    "whisper_cpu_compute_type": "int8",
+    "whisper_fallback_cpu": true,
+    "whisper_beam_size": 5,
+    "whisper_initial_prompt": "",
+    "language": "ja",
+    "no_speech_prob_max": 0.6,
+    "avg_logprob_min": -1.0,
+    "mute_while_speaking": true,
+    "ptt_during_speech": false,
+    "cooldown_ms": 800,
+    "status_poll_ms": 150,
+    "ptt_min_ms": 300,
+    "ptt_max_sec": 30,
+    "ptt_tail_ms": 200,
+    "vad_threshold_db": -45,
+    "vad_margin_db": 12,
+    "vad_start_ms": 90,
+    "vad_end_silence_ms": 700,
+    "vad_min_speech_ms": 400,
+    "vad_preroll_ms": 300,
+    "vad_max_sec": 20,
+    "min_text_chars": 2,
+    "hallucination_phrases": [
+      "ご視聴ありがとうございました",
+      "ご視聴ありがとうございます",
+      "ご清聴ありがとうございました",
+      "最後までご視聴いただきありがとうございました",
+      "最後までご視聴頂きありがとうございました",
+      "チャンネル登録よろしくお願いします",
+      "チャンネル登録お願いします",
+      "次回もお楽しみに",
+      "字幕視聴ありがとうございました",
+      "おやすみなさい。ご視聴ありがとうございました"
+    ],
+    "strip_phrases": [
+      "(音楽)",
+      "（音楽）",
+      "[音楽]",
+      "(拍手)",
+      "（拍手）",
+      "[拍手]",
+      "(笑)",
+      "♪"
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AITuber アバター</title>
+<!--
+  OBSのブラウザソースで http://127.0.0.1:18765/avatar を開く（背景は透過）。
+  「OBSで音声を制御する」にチェックを入れると、ここで再生する声がそのまま配信に乗る。
+  ?debug=1 で接続状態を表示、?bg=#00ff00 で背景色（クロマキー用など）。
+  外部CDNは使わない。
+-->
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/avatar/static/avatar.css">
+</head>
+<body>
+<div id="stage"></div>
+<!-- 画面下部: 要約カード（news_card_position="bottom" の時）を字幕の上に積む。重ならない -->
+<div id="bottom-stack">
+  <div id="subtitle" hidden><span id="subtitle-text"></span></div>
+</div>
+<!-- 要約カード（v1.6）。位置は SSE の position で bottom-stack の中か右上に移す -->
+<section id="news-card" class="pos-bottom" hidden aria-live="polite">
+  <h2 id="news-card-title"></h2>
+  <p id="news-card-summary"></p>
+  <p id="news-card-source"></p>
+</section>
+<button id="unlock" hidden>クリックして音声を有効にする</button>
+<pre id="debug" hidden></pre>
+<script type="module" src="/avatar/static/avatar.js"></script>
+</body>
+</html>
