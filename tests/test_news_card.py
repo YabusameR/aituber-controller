@@ -71,8 +71,10 @@ class TestDefaults(unittest.TestCase):
     def test_controller_fallback_defaults(self):
         # config に無い（DEFAULTS を通さない）時も同じ既定
         ctl = Controller.__new__(Controller)
-        ctl.cfg = {}
+        ctl.cfg = {"idle_continuous": False}
         self.assertEqual(ctl._idle_params(), (True, 15.0, 90.0))
+        ctl.cfg = {}  # v1.11: idle_continuous の既定は true（5秒 / 8秒 が上限）
+        self.assertEqual(ctl._idle_params(), (True, 5.0, 8.0))
 
 
 class TestNewsMaterial(unittest.TestCase):

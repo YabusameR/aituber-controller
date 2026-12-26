@@ -112,6 +112,37 @@ def should_talk(
     return True
 
 
+# ずっと喋り続けるモード（idle_continuous、v1.11）での待ち時間の上限（秒）。config の値がこれより小さければそちらを使う
+CONTINUOUS_AFTER_MAX_SEC = 5.0
+CONTINUOUS_INTERVAL_MAX_SEC = 8.0
+
+
+def is_continuous(cfg: dict) -> bool:
+    """ずっと喋り続けるモードか（idle_continuous。既定 true）。"""
+    return bool(cfg.get("idle_continuous", True))
+
+
+def _float(value, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def effective_idle_timing(cfg: dict) -> tuple[float, float]:
+    """(実効 idle_after_sec, 実効 idle_interval_sec)。
+
+    idle_continuous が true なら、config に大きい値が書かれていても 5秒 / 8秒 を上限にする。
+    false なら config の値そのまま（既定 15 / 90）。
+    """
+    after = _float(cfg.get("idle_after_sec", 15), 15.0)
+    interval = _float(cfg.get("idle_interval_sec", 90), 90.0)
+    if is_continuous(cfg):
+        after = min(after, CONTINUOUS_AFTER_MAX_SEC)
+        interval = min(interval, CONTINUOUS_INTERVAL_MAX_SEC)
+    return after, interval
+
+
 def seconds_until_next(
     *, silent_sec: float, since_last_idle_sec: float | None, idle_after_sec: float, idle_interval_sec: float
 ) -> float:
@@ -329,8 +360,18 @@ def clean_news_summary(raw: str, title: str, summary: str, source: str = "") -> 
     return NEWS_LEAD_HEAD + t, ""
 
 
-def build_news_comment_prompt(material: str, callout: str) -> str:
-    """ニュース2部目（感想＋呼びかけ）のプロンプト。概要は1部目で読み上げ済み。"""
+def build_news_comment_prompt(material: str, callout: str, long: bool = False) -> str:
+    """ニュース2部目（感想＋呼びかけ）のプロンプト。概要は1部目で読み上げ済み。
+
+    long=True（ずっと喋り続けるモード）では4〜6文で、感想・体験っぽい話・質問を交えて長めに話させる。
+    """
+    if long:
+        return (
+            f"（コメントが途切れたので独り言・ニュースの感想）いま次のニュースの概要を読み上げたところ: {material}。"
+            "概要は繰り返さず、配信者として自分の言葉で4〜6文くらい話して。"
+            "感想と、自分の体験っぽい話や思い出したことを交えて、話をふくらませる。新しい事実や数字は足さない。"
+            f"最後はリスナーへの質問か呼びかけで締めて（例えば「{callout}」のような方向で、言い回しは毎回変えて）。"
+        )
     return (
         f"（コメントが途切れたので独り言・ニュースの感想）いま次のニュースの概要を読み上げたところ: {material}。"
         "概要は繰り返さず、配信者として感想を一言、自分の言葉で話して。"
@@ -416,7 +457,15 @@ def parse_jma_forecast(json_text: str | bytes) -> str:
 # ---------------------------------------------------------------- プロンプト
 
 
-def build_prompt(material: str) -> str:
+def build_prompt(material: str, long: bool = False) -> str:
+    """topic / weather のプロンプト。long=True（ずっと喋り続けるモード）では4〜6文で長めに。"""
+    if long:
+        return (
+            f"（コメントが途切れたので独り言）素材: {material}。"
+            "これについて配信者として4〜6文くらい話して。"
+            "感想と、自分の体験っぽい話や思い出したことを交えて話をふくらませ、途中か最後に視聴者への質問も入れて。"
+            "素材の文章をそのまま読み上げず、自分の言葉で。"
+        )
     return (
         f"（コメントが途切れたので独り言）素材: {material}。"
         "これについて配信者として一言、感想や視聴者への質問を交えて話して。"
@@ -634,7 +683,7 @@ class IdleTalker:
     def _news(self, got: dict) -> IdleMaterial:
         """ニュース2部構成: lead＝概要読み上げ（1部目）、prompt＝感想＋呼びかけ（2部目）。"""
         lead = build_news_lead(got["title"], got["summary"], got["source"])
-        prompt = build_news_comment_prompt(got["material"], self.pick_callout())
+        prompt = build_news_comment_prompt(got["material"], self.pick_callout(), long=is_continuous(self.cfg))
         m = IdleMaterial("news", got["material"], prompt, history_text("news", got["material"]), got["title"])
         m.card = {k: got[k] for k in ("title", "summary", "source", "link")}
         m.lead = lead
@@ -653,4 +702,5 @@ class IdleTalker:
             self._rotation += 1
 
     def _make(self, source: str, material: str, key: str = "") -> IdleMaterial:
-        return IdleMaterial(source, material, build_prompt(material), history_text(source, material), key)
+        prompt = build_prompt(material, long=is_continuous(self.cfg))
+        return IdleMaterial(source, material, prompt, history_text(source, material), key)

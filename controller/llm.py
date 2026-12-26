@@ -76,38 +76,40 @@ class OllamaClient:
         self.keep_alive = keep_alive
         self.options = options or {}
 
-    def _payload(self, messages: list[dict], include_think: bool) -> dict:
+    def _payload(self, messages: list[dict], include_think: bool, options: dict | None = None) -> dict:
         payload: dict = {"model": self.model, "messages": messages, "stream": False}
         if include_think and self.think is not None:
             payload["think"] = self.think
         if self.keep_alive:
             payload["keep_alive"] = self.keep_alive
-        if self.options:
-            payload["options"] = self.options
+        merged = {**self.options, **(options or {})}
+        if merged:
+            payload["options"] = merged
         return payload
 
-    def chat(self, messages: list[dict]) -> str:
+    def chat(self, messages: list[dict], options: dict | None = None) -> str:
+        """options はこの呼び出しだけ ollama_options に上書きする値（例: {"num_predict": 400}）。"""
         try:
-            return self._post(self._payload(messages, include_think=True))
+            return self._post(self._payload(messages, include_think=True, options=options))
         except LLMError as e:
             # 古いOllama・thinking非対応テンプレートで "think" が弾かれた場合は外して再送
             if self.think is not None and "think" in str(e).lower():
-                return self._post(self._payload(messages, include_think=False))
+                return self._post(self._payload(messages, include_think=False, options=options))
             raise
 
-    def chat_cancellable(self, messages: list[dict], cancel: threading.Event) -> str:
+    def chat_cancellable(self, messages: list[dict], cancel: threading.Event, options: dict | None = None) -> str:
         """chat と同じだが、cancel が立ったら接続を切って LLMCancelled を投げる。
 
         独り言の先読み用。Ollama はクライアントが切断すると生成を打ち切るので、
         後から来たコメント返答が先読みの後ろに並ばない。
         """
         try:
-            return self._post_cancellable(self._payload(messages, include_think=True), cancel)
+            return self._post_cancellable(self._payload(messages, include_think=True, options=options), cancel)
         except LLMCancelled:
             raise
         except LLMError as e:
             if self.think is not None and "think" in str(e).lower():
-                return self._post_cancellable(self._payload(messages, include_think=False), cancel)
+                return self._post_cancellable(self._payload(messages, include_think=False, options=options), cancel)
             raise
 
     def _post_cancellable(self, payload: dict, cancel: threading.Event) -> str:
@@ -197,7 +199,7 @@ class MockLLM:
     def __init__(self) -> None:
         self.calls: list[list[dict]] = []
 
-    def chat(self, messages: list[dict]) -> str:
+    def chat(self, messages: list[dict], options: dict | None = None) -> str:
         self.calls.append(messages)
         last = messages[-1]["content"]
         name, _, text = last.partition(": ")

@@ -113,6 +113,16 @@ DEFAULTS: dict[str, Any] = {
     "idle_after_sec": 15,
     # アイドルトーク同士の最小間隔（秒）。v1.8 で 120→90
     "idle_interval_sec": 90,
+    # ずっと喋り続けるモード（v1.11）: true の間は idle_after_sec / idle_interval_sec の実効値を
+    # 最大 5秒 / 8秒 に抑え（小さい値が書いてあればそちらを使う）、独り言（topic / weather / ニュースの感想）を
+    # 4〜6文（30〜45秒くらい）に伸ばす。ニュースの概要読み上げ・曲紹介・コメント返答の長さは変えない。
+    # false なら従来どおり（config の値そのまま・短い独り言）
+    "idle_continuous": True,
+    # ずっと喋り続けるモードの独り言の文字数上限（max_reply_chars の代わりに使う。コメント返答は max_reply_chars のまま）
+    "idle_continuous_max_reply_chars": 320,
+    # ずっと喋り続けるモードの独り言だけ、LLM の生成トークン数上限（Ollama の num_predict）をこの値にする。
+    # Modelfile の num_predict（120）のままだと長い独り言が途中で切れるため。0 なら上書きしない
+    "idle_continuous_num_predict": 400,
     # 独り言の先読み（v1.8）: LLMが空いている時（曲の再生中・発話中など）に次の独り言を1件だけ作っておき、
     # 無言が idle_after_sec に達したら LLM を待たずに喋る。素材は news / weather / topic だけ（song は対象外）
     "idle_prefetch_enabled": True,

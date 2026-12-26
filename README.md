@@ -428,6 +428,12 @@ py -3 send_comment.py --status
 ### 独り言・先読み
 
 - コメント・マイクが `idle_after_sec`（既定15秒）途切れたら、自分から話題を振る。独り言同士の間隔は `idle_interval_sec`（既定90秒）以上。
+- **ずっと喋り続けるモード**（`idle_continuous`、既定 true）：コメントが無い間、ほぼ途切れずに喋り続ける。
+  - `idle_after_sec` / `idle_interval_sec` の実効値を最大 5秒 / 8秒 に抑える（config に大きい値が書いてあっても上限が効く。もっと小さい値ならそちら）。実際には「喋り終えて約5秒でまた喋る」になる。
+  - topic / weather / ニュースの感想を「一言・短く」から「4〜6文で、感想・自分の体験っぽい話・視聴者への質問を交えて」に伸ばす（目安30〜45秒）。この独り言だけ文字数上限を `idle_continuous_max_reply_chars`、Ollama の `num_predict` を `idle_continuous_num_predict` にする（Modelfile の値のままだと途中で切れるため）。
+  - ニュースの概要読み上げ・曲紹介・コメント返答の長さは変えない。曲はローテーションの番だけ流し、曲の再生中・紹介中は独り言を重ねない。コメント・マイクが先。
+  - `/status` の `idle_talk` に `continuous`・`effective_idle_after_sec`・`effective_idle_interval_sec`。
+  - 従来の間隔・長さに戻すには `"idle_continuous": false`。
 - 素材は `idle_rotation`（既定 `news, news, topic, news, song, news, weather`）の順に回す。取れなければ次へ、全滅なら `topic`。
   - `news`：Googleニュースのキーワード RSS（`idle_news_queries` のテーマを巡回）。全滅なら `idle_news_feeds` のRSS。読んだ記事は見出しとURLで覚えて繰り返さない。
   - `weather`：気象庁の予報 JSON（`idle_weather_area`）。1周に1回まで。
@@ -499,7 +505,9 @@ AITuber/
 | `avatar_renderer` / `avatar_iki_dir` | `auto` / `avatar/iki` | Iki か簡易アバターか / ビューアの場所 |
 | `avatar_expression_map` / `avatar_expression_motion` | happy→smile 等 / surprised→bounce | 表情名 → Iki の表情id / 一緒に流すモーション |
 | `expression_rules` | 組み込み | 表情判定のキーワード |
-| `idle_talk_enabled` / `idle_after_sec` / `idle_interval_sec` | true / 15 / 90 | 独り言 |
+| `idle_talk_enabled` / `idle_after_sec` / `idle_interval_sec` | true / 15 / 90 | 独り言。`idle_continuous` が true の間、待ち時間の実効値は最大 5秒 / 8秒 |
+| `idle_continuous` | true | ずっと喋り続けるモード（待ち時間を短く・独り言を4〜6文に）。false で従来どおり |
+| `idle_continuous_max_reply_chars` / `idle_continuous_num_predict` | 320 / 400 | ずっと喋り続けるモードの独り言の文字数上限 / Ollama の `num_predict`（0 で上書きしない） |
 | `idle_prefetch_enabled` / `idle_prefetch_ttl_sec` | true / 600 | 独り言の先読み |
 | `idle_sources` / `idle_rotation` | 4種 / ニュース多めの7回 | 素材の種類と順番 |
 | `idle_news_queries` / `idle_news_feeds` | VTuber・AI・名古屋（例）など / NHK・GIGAZINE・ITmedia | ニューステーマ / フォールバックの RSS |
@@ -553,7 +561,7 @@ AITuber/
 | POST | `/say` | `{text, use_llm?, add_to_history?}` 手動発話（最優先）。`use_llm: false`（既定）はそのまま読む |
 | POST | `/control` | `{action}`：`pause` / `resume` / `skip` / `clear_queue` / `clear_history` / `bgm_start` / `bgm_stop` / `bgm_next` / `song_stop` |
 | GET | `/health` | `{"ok": true}` |
-| GET | `/status` | 状態・キュー・直近の発話・カウンター・独り言・先読み・メディア・視聴者メモリ |
+| GET | `/status` | 状態・キュー・直近の発話・カウンター・独り言（ずっと喋り続けるモードと実効の待ち秒数を含む）・先読み・メディア・視聴者メモリ |
 | GET | `/avatar` | アバターページ（`?debug=1` / `?renderer=placeholder` / `?bg=…`） |
 | GET | `/avatar/events` | SSE（`hello` / `expression` / `speak_start` / `speak_end` / `idle` / `media_play` / `media_stop` / `media_volume` / `news_card` / `news_card_clear`） |
 | GET | `/media/bgm/<file>` `/media/song/<file>` | 音源（Range 対応。フォルダ直下の mp3/wav/ogg だけ） |
@@ -569,7 +577,7 @@ TTS サーバー（`127.0.0.1:18766`）：`POST /synthesize {text, style_caption
 py -3 -m unittest discover -s tests -t .
 ```
 
-Linux / macOS は `python3 -m unittest discover -s tests -t .`。偽の Ollama・偽の TTS・偽の時計・合成波形を使うので、Ollama・GPU・マイク・sounddevice・faster-whisper は不要です（約330件、1分強）。
+Linux / macOS は `python3 -m unittest discover -s tests -t .`。偽の Ollama・偽の TTS・偽の時計・合成波形を使うので、Ollama・GPU・マイク・sounddevice・faster-whisper は不要です（約350件、1分強）。
 
 ---
 

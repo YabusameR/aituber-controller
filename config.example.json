@@ -141,6 +141,8 @@
       ]
     }
   ],
+  "idle_continuous": true,
+  "_idle_continuous_説明": "true でずっと喋り続けるモード（独り言の待ち時間を最大5秒/8秒に抑え、独り言を4〜6文に伸ばす）。false で idle_after_sec / idle_interval_sec のとおり",
   "idle_weather_area": "230000",
   "idle_news_queries": [
     "VTuber",

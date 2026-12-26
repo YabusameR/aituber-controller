@@ -268,7 +268,7 @@ class TestControllerIdle(unittest.TestCase):
 
     def test_tick_speaks_and_records(self):
         llm = MockLLM()
-        ctl = self.make(llm, idle_after_sec=90, idle_interval_sec=180)  # v1.6 で既定は 45/120 になった
+        ctl = self.make(llm, idle_after_sec=90, idle_interval_sec=180, idle_continuous=False)  # v1.11: 従来挙動
         t0 = ctl._started_at
         self.assertFalse(ctl.idle_tick(t0 + 10))  # まだ無言90秒に達していない
         self.assertTrue(ctl.idle_tick(t0 + 91))
@@ -304,7 +304,7 @@ class TestControllerIdle(unittest.TestCase):
         ctl.cfg["idle_talk_enabled"] = False
         self.assertFalse(ctl.idle_tick(time.monotonic() + 1000))
         st = ctl.status()["idle_talk"]
-        self.assertEqual(st, {"enabled": False, "next_in_sec": None})
+        self.assertEqual({k: st[k] for k in ("enabled", "next_in_sec")}, {"enabled": False, "next_in_sec": None})
 
     def test_llm_failure_is_silent(self):
         ctl = self.make(FailingLLM())
@@ -316,7 +316,7 @@ class TestControllerIdle(unittest.TestCase):
         self.assertEqual(len(ctl.history), 0)
 
     def test_status(self):
-        ctl = self.make(MockLLM(), idle_after_sec=90)
+        ctl = self.make(MockLLM(), idle_after_sec=90, idle_continuous=False)
         st = ctl.status()
         self.assertTrue(st["idle_talk"]["enabled"])
         self.assertGreater(st["idle_talk"]["next_in_sec"], 80)

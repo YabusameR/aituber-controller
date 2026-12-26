@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -25,13 +26,38 @@ from pathlib import Path
 from .audio import TTSError, wav_duration
 from .avatar import AvatarHub, NewsCard
 from .comments import PRIORITY_IDLE, PRIORITY_MIC, Comment, CommentFilter, CommentQueue
-from .idle import IdleTalker, build_news_summary_prompt, clean_news_summary, seconds_until_next, should_talk
+from .idle import (
+    IdleTalker,
+    build_news_summary_prompt,
+    clean_news_summary,
+    effective_idle_timing,
+    is_continuous,
+    seconds_until_next,
+    should_talk,
+)
 from .media import MediaManager, build_song_end_text, make_backend
 from .llm import ChatHistory, LLMCancelled, LLMError, format_comment
 from .textproc import postprocess_reply, split_sentences, strip_emoji
 from .viewers import ViewerMemory, build_note
 
 log = logging.getLogger("aituber")
+
+
+def _speaker_names(cfg: dict) -> tuple[str, ...]:
+    """config の speaker_names（応答の先頭から消す話者名）を tuple にする。"""
+    names = cfg.get("speaker_names") or []
+    if isinstance(names, str):
+        names = [names]
+    return tuple(str(n) for n in names if str(n).strip())
+
+
+def _accepts_options(fn) -> bool:
+    """LLM の chat / chat_cancellable が options 引数を受け取れるか（テスト用の簡易LLMは受け取らない）。"""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "options" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def write_text_file(path: str, text: str) -> None:
@@ -52,14 +78,6 @@ def write_text_file(path: str, text: str) -> None:
         p.write_text(text, encoding="utf-8")
     except OSError as e:
         log.warning("字幕ファイルに書けない: %s", e)
-
-
-def _speaker_names(cfg: dict) -> tuple[str, ...]:
-    """config の speaker_names（応答の先頭から消す話者名）を tuple にする。"""
-    names = cfg.get("speaker_names") or []
-    if isinstance(names, str):
-        names = [names]
-    return tuple(str(n) for n in names if str(n).strip())
 
 
 class EventLog:
@@ -395,9 +413,10 @@ class Controller:
                 c.history_text = c.history_text or user_msg
                 user_msg = c.viewer_note + user_msg
             messages = self.history.build_messages(user_msg, self.cfg.get("system_prompt", ""))
+            long_idle = self._long_idle(c.kind, c.media)
             try:
-                raw = self.llm.chat(messages)
-                reply = postprocess_reply(raw, int(self.cfg.get("max_reply_chars", 120)), _speaker_names(self.cfg))
+                raw = self._llm_chat(messages, options=self._idle_llm_options(long_idle))
+                reply = postprocess_reply(raw, self._reply_limit(long_idle), _speaker_names(self.cfg))
                 if not reply:
                     raise LLMError("後処理で空になった")
             except Exception as e:
@@ -560,12 +579,39 @@ class Controller:
     # ------------------------------------------------------------------ アイドルトーク
 
     def _idle_params(self) -> tuple[bool, float, float]:
-        cfg = self.cfg
-        return (
-            bool(cfg.get("idle_talk_enabled", True)),
-            float(cfg.get("idle_after_sec", 15)),
-            float(cfg.get("idle_interval_sec", 90)),
-        )
+        """(有効か, 実効 idle_after_sec, 実効 idle_interval_sec)。ずっと喋り続けるモードでは 5秒 / 8秒 が上限。"""
+        after, interval = effective_idle_timing(self.cfg)
+        return bool(self.cfg.get("idle_talk_enabled", True)), after, interval
+
+    def _long_idle(self, kind: str, media: str = "") -> bool:
+        """長めの独り言にするか: ずっと喋り続けるモードの独り言（曲紹介は除く）だけ。コメント返答は変えない。"""
+        return kind == "idle" and not media and is_continuous(self.cfg)
+
+    def _reply_limit(self, long_idle: bool) -> int:
+        limit = int(self.cfg.get("max_reply_chars", 120))
+        if long_idle:
+            limit = max(limit, int(self.cfg.get("idle_continuous_max_reply_chars", 320) or 0))
+        return limit
+
+    def _idle_llm_options(self, long_idle: bool) -> dict | None:
+        """長めの独り言だけ num_predict を上書きする（Modelfile の 120 トークンでは途中で切れる）。"""
+        if not long_idle:
+            return None
+        try:
+            n = int(self.cfg.get("idle_continuous_num_predict", 400) or 0)
+        except (TypeError, ValueError):
+            n = 0
+        return {"num_predict": n} if n > 0 else None
+
+    def _llm_chat(self, messages: list[dict], cancel: threading.Event | None = None, options: dict | None = None) -> str:
+        """LLM 呼び出し。cancel があれば取り消せる版を使う。options は受け取れる LLM にだけ渡す。"""
+        fn = getattr(self.llm, "chat_cancellable", None) if cancel is not None else None
+        args: tuple = (messages, cancel) if fn is not None else (messages,)
+        if fn is None:
+            fn = self.llm.chat
+        if options and _accepts_options(fn):
+            return fn(*args, options=options)
+        return fn(*args)
 
     def _idle_timing(self, now: float) -> tuple[float, float | None]:
         """(無言の秒数, 前回アイドルからの秒数)。"""
@@ -732,12 +778,9 @@ class Controller:
             if cancel.is_set() or self._stop.is_set():
                 raise LLMCancelled("取り消し")
             messages = self.history.build_messages(m.prompt, self.cfg.get("system_prompt", ""))
-            chat_cancellable = getattr(self.llm, "chat_cancellable", None)
-            if chat_cancellable is not None:
-                raw = chat_cancellable(messages, cancel)
-            else:
-                raw = self.llm.chat(messages)
-            reply = postprocess_reply(raw, int(self.cfg.get("max_reply_chars", 120)), _speaker_names(self.cfg))
+            long_idle = self._long_idle("idle", m.key if m.source == "song" else "")
+            raw = self._llm_chat(messages, cancel, options=self._idle_llm_options(long_idle))
+            reply = postprocess_reply(raw, self._reply_limit(long_idle), _speaker_names(self.cfg))
             if not reply:
                 raise LLMError("後処理で空になった")
             if m.lead:  # ニュースは整形済みの1部目（概要）と2部目をセットで持つ
@@ -857,7 +900,7 @@ class Controller:
     def _idle_status(self) -> dict:
         enabled, after, interval = self._idle_params()
         if not enabled:
-            return {"enabled": False, "next_in_sec": None}
+            return {"enabled": False, "next_in_sec": None, **self._idle_mode_status(after, interval)}
         silent, since_idle = self._idle_timing(time.monotonic())
         return {
             "enabled": True,
@@ -865,6 +908,15 @@ class Controller:
                 silent_sec=silent, since_last_idle_sec=since_idle, idle_after_sec=after, idle_interval_sec=interval
             ),
             "count": self._idle_counter,
+            **self._idle_mode_status(after, interval),
+        }
+
+    def _idle_mode_status(self, after: float, interval: float) -> dict:
+        """ずっと喋り続けるモード（v1.11）と、実際に使っている待ち時間。"""
+        return {
+            "continuous": is_continuous(self.cfg),
+            "effective_idle_after_sec": after,
+            "effective_idle_interval_sec": interval,
         }
 
     def _next_fallback(self) -> str:
