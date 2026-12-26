@@ -87,6 +87,12 @@ def time_greeting_note(hour: int) -> str:
     return f"（いまは{int(hour) % 24}時台・{band}。毎回挨拶しなくていいけど、挨拶するなら{greeting}で）"
 
 
+def time_no_greeting_note(hour: int) -> str:
+    """挨拶済みの時の注記（v1.15）。時間帯は伝えるが、挨拶は繰り返させない。"""
+    band, _ = time_band(hour)
+    return f"（いまは{int(hour) % 24}時台・{band}。挨拶はもうしたので繰り返さない）"
+
+
 class OllamaClient:
     def __init__(
         self,

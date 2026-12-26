@@ -39,9 +39,9 @@ from .idle import (
     strip_source_tail,
 )
 from .media import MediaManager, build_song_end_text, make_backend
-from .llm import ChatHistory, LLMCancelled, LLMEmpty, LLMError, format_comment, time_greeting_note
+from .llm import ChatHistory, LLMCancelled, LLMEmpty, LLMError, format_comment, time_greeting_note, time_no_greeting_note
 from .textproc import postprocess_reply, split_sentences, strip_emoji
-from .viewers import ViewerMemory, build_note
+from .viewers import ViewerMemory, build_note, viewer_key
 
 log = logging.getLogger("aituber")
 
@@ -112,6 +112,10 @@ class Controller:
         self.clock = clock
         # 挨拶の時間帯に使う現在の時（0〜23）。テストで差し替える
         self.now_hour = lambda: time.localtime().tm_hour
+        # 挨拶済みの記録（v1.15）。この配信（起動〜停止）の間だけ持つ。再起動でリセット
+        self._greet_lock = threading.Lock()
+        self._greeted_viewers: set[str] = set()  # 時間帯の挨拶を付けた視聴者（"service:name"）
+        self._greeted_any = False  # 誰かに（または独り言で）挨拶した
         self.filter = CommentFilter(cfg, clock=clock)
         self.queue = CommentQueue(int(cfg.get("queue_max", 20)))
         self.history = ChatHistory(int(cfg.get("history_turns", 6)))
@@ -420,7 +424,8 @@ class Controller:
                 user_msg = c.viewer_note + user_msg
             if c.kind in ("comment", "idle"):
                 # 時間帯の挨拶（v1.14）。履歴には残さない（古い時刻が混ざらないように）
-                note = self._time_note()
+                # 挨拶は視聴者ごとに配信で1回目のコメントだけ。独り言は最初の1回だけ（v1.15）
+                note = self._comment_time_note(c) if c.kind == "comment" else self._idle_time_note()
                 if note:
                     c.history_text = c.history_text or user_msg
                     user_msg = note + user_msg
@@ -632,6 +637,39 @@ class Controller:
         if not self.cfg.get("time_greeting_enabled", True):
             return ""
         return time_greeting_note(self.now_hour())
+
+    def _comment_time_note(self, c: Comment) -> str:
+        """コメント返答の時間帯の注記（v1.15）。その視聴者のこの配信で最初のコメントにだけ付ける。
+
+        マイク・配信者本人のコメントには付けない。2回目以降は何も付けない（視聴者メモリの
+        「同配信2回目以降は注記なし」と同じ扱い）。
+        """
+        if c.is_mic or c.is_owner:
+            return ""
+        note = self._time_note()
+        if not note:
+            return ""
+        key = viewer_key(c.service, c.name)
+        with self._greet_lock:
+            if key in self._greeted_viewers:
+                return ""
+            self._greeted_viewers.add(key)
+            self._greeted_any = True
+        return note
+
+    def _idle_time_note(self) -> str:
+        """独り言・曲紹介の時間帯の注記（v1.15）。
+
+        まだ誰にも挨拶していなければ（配信開始直後の最初の独り言）挨拶してよい注記、
+        挨拶済みなら「挨拶はもうしたので繰り返さない」注記にする。先読みでもプロンプトを作った時点で挨拶済みにする。
+        """
+        if not self.cfg.get("time_greeting_enabled", True):
+            return ""
+        hour = self.now_hour()
+        with self._greet_lock:
+            first = not self._greeted_any
+            self._greeted_any = True
+        return time_greeting_note(hour) if first else time_no_greeting_note(hour)
 
     @staticmethod
     def _llm_what(c: Comment) -> str:
@@ -868,7 +906,7 @@ class Controller:
             m = self.idle.pick(exclude=("song",))  # 通信あり。song は先読みしない（紹介→再生の流れを崩さない）
             if cancel.is_set() or self._stop.is_set():
                 raise LLMCancelled("取り消し")
-            messages = self.history.build_messages(self._time_note() + m.prompt, self.cfg.get("system_prompt", ""))
+            messages = self.history.build_messages(self._idle_time_note() + m.prompt, self.cfg.get("system_prompt", ""))
             long_idle = self._long_idle("idle", m.key if m.source == "song" else "")
             reply = self._chat_reply(
                 messages, self._reply_limit(long_idle), cancel, options=self._idle_llm_options(long_idle),
