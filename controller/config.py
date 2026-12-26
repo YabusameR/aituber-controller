@@ -122,7 +122,18 @@ DEFAULTS: dict[str, Any] = {
     "idle_continuous_max_reply_chars": 320,
     # ずっと喋り続けるモードの独り言だけ、LLM の生成トークン数上限（Ollama の num_predict）をこの値にする。
     # Modelfile の num_predict（120）のままだと長い独り言が途中で切れるため。0 なら上書きしない
-    "idle_continuous_num_predict": 400,
+    # v1.13 で 400→640（thinking モデルの思考分を見込む）
+    "idle_continuous_num_predict": 640,
+    # LLM の返答が空（後処理の後も含む）だったら、同じプロンプトで num_predict を2倍にして1回だけやり直す（v1.13）。
+    # 対象: 独り言（先読み含む）・コメント返答・曲紹介・ニュースの感想。やり直しても空なら従来どおり失敗
+    "llm_empty_retry": True,
+    # 呼び出しに num_predict の指定が無い時（コメント返答・曲紹介など）に2倍する元の値。Modelfile の num_predict に合わせる
+    # （同梱の models/Modelfile は 1024）
+    "llm_base_num_predict": 1024,
+    # 独り言の先読みが失敗した後、作り直すまでの秒数（v1.13）。続けて失敗するたびに2倍、最大 idle_prefetch_retry_max_sec。
+    # 成功したら元に戻る。曲が最後まで流れたら待ちを解く（曲終わりにすぐ喋れるように）
+    "idle_prefetch_retry_sec": 30,
+    "idle_prefetch_retry_max_sec": 300,
     # 独り言の先読み（v1.8）: LLMが空いている時（曲の再生中・発話中など）に次の独り言を1件だけ作っておき、
     # 無言が idle_after_sec に達したら LLM を待たずに喋る。素材は news / weather / topic だけ（song は対象外）
     "idle_prefetch_enabled": True,

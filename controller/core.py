@@ -36,7 +36,7 @@ from .idle import (
     should_talk,
 )
 from .media import MediaManager, build_song_end_text, make_backend
-from .llm import ChatHistory, LLMCancelled, LLMError, format_comment
+from .llm import ChatHistory, LLMCancelled, LLMEmpty, LLMError, format_comment
 from .textproc import postprocess_reply, split_sentences, strip_emoji
 from .viewers import ViewerMemory, build_note
 
@@ -142,7 +142,7 @@ class Controller:
         self._prefetch_cancel: threading.Event | None = None
         self._prefetch_thread: threading.Thread | None = None
         self._prefetch_retry_at = 0.0  # LLM失敗の後、しばらく作り直さない
-        self._prefetch_retry_sec = 30.0
+        self._prefetch_failures = 0  # 先読みの連続失敗回数（失敗が続くほど間隔を伸ばす。v1.13）
         # BGM・オリジナルソング
         if media_backend is None:
             media_backend = make_backend(cfg, self.avatar, browser=self.avatar.serve_audio)
@@ -416,10 +416,9 @@ class Controller:
             messages = self.history.build_messages(user_msg, self.cfg.get("system_prompt", ""))
             long_idle = self._long_idle(c.kind, c.media)
             try:
-                raw = self._llm_chat(messages, options=self._idle_llm_options(long_idle))
-                reply = postprocess_reply(raw, self._reply_limit(long_idle), _speaker_names(self.cfg))
-                if not reply:
-                    raise LLMError("後処理で空になった")
+                reply = self._chat_reply(
+                    messages, self._reply_limit(long_idle), options=self._idle_llm_options(long_idle), what=self._llm_what(c)
+                )
             except Exception as e:
                 self.counters["llm_errors"] += 1
                 log.warning("LLM失敗: %s", e)
@@ -544,6 +543,9 @@ class Controller:
         定型文＋曲名なので LLM 待ちなし。返答待ちのコメント・マイクがあれば短い版にして、すぐ返答へ。
         途中で止めた曲（manual / interrupted_by_* / timeout）はここに来ない。
         """
+        # 曲の間に先読みの失敗で待ちが伸びていても、曲が終わったらすぐ作り直してよい（v1.13。失敗回数は持ち越す）
+        with self._prefetch_lock:
+            self._prefetch_retry_at = 0.0
         if not self.cfg.get("song_end_announce", True) or self._stop.is_set() or not title:
             return
         waiting = self._replies_waiting()
@@ -599,7 +601,7 @@ class Controller:
         if not long_idle:
             return None
         try:
-            n = int(self.cfg.get("idle_continuous_num_predict", 400) or 0)
+            n = int(self.cfg.get("idle_continuous_num_predict", 640) or 0)
         except (TypeError, ValueError):
             n = 0
         return {"num_predict": n} if n > 0 else None
@@ -613,6 +615,62 @@ class Controller:
         if options and _accepts_options(fn):
             return fn(*args, options=options)
         return fn(*args)
+
+    @staticmethod
+    def _llm_what(c: Comment) -> str:
+        """ログ用の呼び出し元の名前（comment / prompt / idle:song / idle:news など）。"""
+        if c.kind == "idle":
+            return "idle:song" if c.media else ("idle:news" if c.lead else "idle")
+        return c.kind
+
+    def _base_num_predict(self, options: dict | None) -> int:
+        """空応答の再試行で2倍にする元の num_predict。呼び出しの値 → ollama_options → llm_base_num_predict の順。"""
+        for src in (options or {}, self.cfg.get("ollama_options") or {}):
+            try:
+                n = int(src.get("num_predict") or 0)
+            except (TypeError, ValueError, AttributeError):
+                n = 0
+            if n > 0:
+                return n
+        try:
+            return max(1, int(self.cfg.get("llm_base_num_predict", 120) or 120))
+        except (TypeError, ValueError):
+            return 120
+
+    def _chat_once(self, messages: list[dict], limit: int, cancel, options: dict | None) -> tuple[str, str]:
+        """LLM → 後処理。(返答, 空だった理由)。空でなければ理由は ""。空以外の失敗は例外のまま。"""
+        try:
+            raw = self._llm_chat(messages, cancel, options=options)
+        except LLMCancelled:
+            raise
+        except LLMEmpty as e:
+            return "", str(e)
+        reply = postprocess_reply(raw, limit, _speaker_names(self.cfg))
+        return (reply, "") if reply else ("", "後処理で空になった")
+
+    def _chat_reply(
+        self, messages: list[dict], limit: int, cancel: threading.Event | None = None, options: dict | None = None,
+        what: str = "",
+    ) -> str:
+        """LLM の返答を作る。空（後処理の後も含む）なら同じプロンプトで num_predict を2倍にして1回だけやり直す（v1.13）。
+
+        thinking モデルが num_predict を思考で使い切って本文が空になるのを救う。やり直しても空なら LLMError。
+        """
+        reply, reason = self._chat_once(messages, limit, cancel, options)
+        if reply:
+            return reply
+        if not self.cfg.get("llm_empty_retry", True):
+            raise LLMError(reason)
+        if (cancel is not None and cancel.is_set()) or self._stop.is_set():
+            raise LLMCancelled("取り消し")
+        n = self._base_num_predict(options) * 2
+        log.warning("LLM空応答のため num_predict を %d に増やして再試行（%s: %s）", n, what or "-", reason)
+        retry_reply, retry_reason = self._chat_once(messages, limit, cancel, {**(options or {}), "num_predict": n})
+        self.events.write("llm_empty_retry", what=what, reason=reason, num_predict=n, ok=bool(retry_reply))
+        if retry_reply:
+            log.info("再試行で返答を作れた（%s）", what or "-")
+            return retry_reply
+        raise LLMError(f"{reason}（num_predict={n} で再試行しても{retry_reason or '空'}）")
 
     def _idle_timing(self, now: float) -> tuple[float, float | None]:
         """(無言の秒数, 前回アイドルからの秒数)。"""
@@ -715,6 +773,21 @@ class Controller:
         except (TypeError, ValueError):
             return 600.0
 
+    def _prefetch_retry_wait(self, failures: int) -> float:
+        """先読みが failures 回続けて失敗した後、作り直すまでの秒数（v1.13）。
+
+        idle_prefetch_retry_sec から1回ごとに2倍、idle_prefetch_retry_max_sec で頭打ち。
+        """
+        try:
+            base = max(1.0, float(self.cfg.get("idle_prefetch_retry_sec", 30)))
+        except (TypeError, ValueError):
+            base = 30.0
+        try:
+            cap = max(base, float(self.cfg.get("idle_prefetch_retry_max_sec", 300)))
+        except (TypeError, ValueError):
+            cap = max(base, 300.0)
+        return min(cap, base * (2 ** max(0, min(failures, 20) - 1)))
+
     def _prefetch_running(self) -> bool:
         with self._prefetch_lock:
             return self._prefetch_active
@@ -780,16 +853,18 @@ class Controller:
                 raise LLMCancelled("取り消し")
             messages = self.history.build_messages(m.prompt, self.cfg.get("system_prompt", ""))
             long_idle = self._long_idle("idle", m.key if m.source == "song" else "")
-            raw = self._llm_chat(messages, cancel, options=self._idle_llm_options(long_idle))
-            reply = postprocess_reply(raw, self._reply_limit(long_idle), _speaker_names(self.cfg))
-            if not reply:
-                raise LLMError("後処理で空になった")
+            reply = self._chat_reply(
+                messages, self._reply_limit(long_idle), cancel, options=self._idle_llm_options(long_idle),
+                what=f"idle_prefetch:{m.source}",
+            )
             if m.lead:  # ニュースは整形済みの1部目（概要）と2部目をセットで持つ
                 m.lead = self._news_lead_llm(m.card, m.lead, cancel)
             llm_ms = int((time.monotonic() - t0) * 1000)
             with self._prefetch_lock:
                 if not self._stop.is_set():
                     self._prefetch = {"m": m, "reply": reply, "at": time.monotonic(), "llm_ms": llm_ms}
+                    self._prefetch_failures = 0
+                    self._prefetch_retry_at = 0.0
                     done = True
             if done:
                 self.events.write("idle_prefetch", source=m.source, material=m.material, llm_ms=llm_ms)
@@ -799,9 +874,15 @@ class Controller:
                 "idle_prefetch_cancelled", source=m.source if m else None, elapsed_sec=round(time.monotonic() - t0, 2)
             )
         except Exception as e:  # 先読みの失敗で配信を止めない。しばらく置いて作り直す
-            log.warning("独り言の先読みに失敗: %s", e)
-            self._prefetch_retry_at = time.monotonic() + self._prefetch_retry_sec
-            self.events.write("idle_prefetch_error", error=str(e), source=m.source if m else None)
+            with self._prefetch_lock:
+                self._prefetch_failures += 1
+                failures = self._prefetch_failures
+                wait = self._prefetch_retry_wait(failures)
+                self._prefetch_retry_at = time.monotonic() + wait
+            log.warning("独り言の先読みに失敗（%d回連続、%.0f秒後に作り直す）: %s", failures, wait, e)
+            self.events.write(
+                "idle_prefetch_error", error=str(e), source=m.source if m else None, failures=failures, retry_in_sec=wait
+            )
         finally:
             with self._prefetch_lock:
                 self._prefetch_active = False

@@ -125,7 +125,7 @@ class TestLimits(unittest.TestCase):
         c = self.ctl()
         self.assertEqual(c._reply_limit(True), 320)
         self.assertEqual(c._reply_limit(False), 120)
-        self.assertEqual(c._idle_llm_options(True), {"num_predict": 400})
+        self.assertEqual(c._idle_llm_options(True), {"num_predict": 640})
         self.assertIsNone(c._idle_llm_options(False))
         self.assertIsNone(self.ctl(idle_continuous_num_predict=0)._idle_llm_options(True))
 
@@ -177,7 +177,7 @@ class TestControllerContinuous(Base):
         self.assertTrue(ctl.idle_tick(ctl._started_at + 10))
         self.assertTrue(ctl.wait_idle(5))
         self.assertIn(LONG_MARK, llm.calls[-1][-1]["content"])
-        self.assertEqual(llm.options[-1], {"num_predict": 400})
+        self.assertEqual(llm.options[-1], {"num_predict": 640})
         reply = self.events("utterance")[-1]["reply"]
         self.assertGreater(len(reply), 120)
         self.assertLessEqual(len(reply), 320)
@@ -192,7 +192,7 @@ class TestControllerContinuous(Base):
         llm = RecordingLLM()
         ctl = self.make(llm)
         self.prefetch_now(ctl)
-        self.assertEqual(llm.options[-1], {"num_predict": 400})
+        self.assertEqual(llm.options[-1], {"num_predict": 640})
         self.assertGreater(len(ctl._prefetch["reply"]), 120)
         self.assertTrue(ctl.idle_tick(ctl._started_at + 10))
         self.assertTrue(ctl.wait_idle(5))

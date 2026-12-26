@@ -126,9 +126,10 @@ class TestTickerPage(unittest.TestCase):
     def test_css_bar_and_lift(self):
         self.assertIn("#ticker {", self.css)
         self.assertIn("--ticker-h:", self.css)
-        # 表示中だけ bottom-stack を持ち上げる（横・縦とも）
+        # 横配信は表示中だけ bottom-stack を持ち上げる
         self.assertIn("body.ticker-on #bottom-stack {\n  bottom: calc(4% + var(--ticker-h));", self.css)
-        self.assertIn("bottom: calc(24% + var(--ticker-h));", self.css)
+        # 縦配信はティッカーが最上部なので持ち上げない（2026-12-26 本人指摘）
+        self.assertIn("bottom: 24%;", self.css)
         # 縦配信ではバーの高さを画面幅基準に
         vertical = self.css.split("@media (max-aspect-ratio: 3/4)", 1)[1]
         self.assertRegex(vertical.split("@media", 1)[0], r"--ticker-h: clamp\([^)]*vw")

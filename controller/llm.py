@@ -20,6 +20,10 @@ class LLMCancelled(LLMError):
     """chat_cancellable が取り消された（先読みの途中でコメントが来た）。"""
 
 
+class LLMEmpty(LLMError):
+    """LLM の本文が空だった（thinking モデルが num_predict を思考で使い切った時など）。v1.13 で再試行の対象。"""
+
+
 class ChatHistory:
     """直近 N 往復の会話履歴（user/assistant のペア）。"""
 
@@ -158,7 +162,7 @@ class OllamaClient:
             raise LLMError(f"応答がJSONではない: {e}") from e
         content = (data.get("message") or {}).get("content", "")
         if not content.strip():
-            raise LLMError("空の応答")
+            raise LLMEmpty("空の応答")
         return content
 
     def _post(self, payload: dict) -> str:
@@ -180,7 +184,7 @@ class OllamaClient:
             raise LLMError(f"応答がJSONではない: {e}") from e
         content = (data.get("message") or {}).get("content", "")
         if not content.strip():
-            raise LLMError("空の応答")
+            raise LLMEmpty("空の応答")
         return content
 
 

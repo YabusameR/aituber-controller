@@ -440,6 +440,11 @@ py -3 send_comment.py --status
   - `topic`：`idle_topics` からランダム（`{month}` は今の月）。
   - `song`：自分の曲の紹介と再生（下の「BGM・曲紹介」）。
 - **先読み**：LLM の生成には数秒〜十数秒かかるので、LLM が空いている間（曲の再生中・喋っている最中など）に次の独り言を1件作っておき、無言が `idle_after_sec` に達したら待たずに喋る。コメントが来たら作りかけの生成は打ち切って返事を優先する。`idle_prefetch_ttl_sec`（既定600秒）を過ぎた候補は作り直す。
+  - 先読みが失敗したら30秒おいて作り直す。続けて失敗するたびに 30→60→120→240→300秒（上限）と間隔を伸ばし、成功したら戻す（`idle_prefetch_retry_sec` / `idle_prefetch_retry_max_sec`）。曲が最後まで流れたら待ちを解いてすぐ作り直す（曲終わりに喋れるように）。ログ `idle_prefetch_error` に `failures`（連続失敗回数）・`retry_in_sec`。
+- **空応答の再試行**：LLM の返答が空（思考型モデルが `num_predict` を思考で使い切った時など。後処理で空になった時も含む）なら、同じプロンプトで `num_predict` を2倍にして1回だけやり直す。やり直しても空なら従来どおり失敗（コメント返答は定型文、独り言は黙って次回）。
+  - 対象：独り言（先読み含む）・コメント／マイクへの返事・曲紹介・ニュースの感想。接続失敗などの空以外の失敗はやり直さない。
+  - 2倍にする元の値：呼び出しの `num_predict`（長い独り言なら `idle_continuous_num_predict`）→ `ollama_options.num_predict` → `llm_base_num_predict`（既定 1024＝同梱 Modelfile の値）の順。
+  - コンソールに「LLM空応答のため num_predict を N に増やして再試行」、ログに `llm_empty_retry`（`what`・`reason`・`num_predict`・`ok`）。`"llm_empty_retry": false` でやめる。
 
 ### ニュース2部構成・要約カード
 
@@ -516,8 +521,10 @@ AITuber/
 | `expression_rules` | 組み込み | 表情判定のキーワード |
 | `idle_talk_enabled` / `idle_after_sec` / `idle_interval_sec` | true / 15 / 90 | 独り言。`idle_continuous` が true の間、待ち時間の実効値は最大 5秒 / 8秒 |
 | `idle_continuous` | true | ずっと喋り続けるモード（待ち時間を短く・独り言を4〜6文に）。false で従来どおり |
-| `idle_continuous_max_reply_chars` / `idle_continuous_num_predict` | 320 / 400 | ずっと喋り続けるモードの独り言の文字数上限 / Ollama の `num_predict`（0 で上書きしない） |
+| `idle_continuous_max_reply_chars` / `idle_continuous_num_predict` | 320 / 640 | ずっと喋り続けるモードの独り言の文字数上限 / Ollama の `num_predict`（思考分を見込んだ値。0 で上書きしない。Modelfile の `num_predict` より小さいとその分減るので、思考型モデルで空が続く時は Modelfile と同じ以上に） |
+| `llm_empty_retry` / `llm_base_num_predict` | true / 1024 | 空応答の時に `num_predict` を2倍にして1回だけやり直す / 指定の無い呼び出しで2倍する元の値（Modelfile の `num_predict` に合わせる） |
 | `idle_prefetch_enabled` / `idle_prefetch_ttl_sec` | true / 600 | 独り言の先読み |
+| `idle_prefetch_retry_sec` / `idle_prefetch_retry_max_sec` | 30 / 300 | 先読み失敗後に作り直すまでの秒数（続けて失敗するたびに2倍、上限） |
 | `idle_sources` / `idle_rotation` | 4種 / ニュース多めの7回 | 素材の種類と順番 |
 | `idle_news_queries` / `idle_news_feeds` | VTuber・AI・名古屋（例）など / NHK・GIGAZINE・ITmedia | ニューステーマ / フォールバックの RSS |
 | `idle_weather_area` | `230000`（例: 愛知県） | 気象庁の府県予報区コード |
@@ -543,7 +550,7 @@ AITuber/
 
 | 症状 | 原因と対処 |
 |---|---|
-| 返事が**空**になる／何も喋らない | 思考型モデルが思考だけで `num_predict` を使い切っている。Modelfile の `num_predict` を増やす（1024 以上）か、config の `ollama_options` に `{"num_predict": 1024}`。合わせて `llm_timeout_sec` を延ばす |
+| 返事が**空**になる／何も喋らない | 思考型モデルが思考だけで `num_predict` を使い切っている。Modelfile の `num_predict` を増やす（1024 以上）か、config の `ollama_options` に `{"num_predict": 1024}`。合わせて `llm_timeout_sec` を延ばす。空なら `num_predict` を2倍にして1回だけ自動でやり直す（`llm_empty_retry`）ので、ログに `llm_empty_retry` が多い時も同じ対処 |
 | 応答に `<\|channel\|>` `<\|message\|>` などの **Harmony トークン**や思考文が混ざる | コントローラーは final チャンネルだけを取り出し、残った特殊トークンを消している。それでも漏れる時は Ollama を最新版にし、Modelfile に独自の `TEMPLATE` を書いていないか確認する（GGUF 内蔵のテンプレートを使う） |
 | 毎回「ごめん、ちょっと頭が回ってなかった…」 | LLM 失敗時の定型文。`logs\*.jsonl` の `llm_error` を見る。`model "…" not found` → Ollama 登録とモデル名、接続失敗 → Ollama 未起動、タイムアウト → `llm_timeout_sec` を延ばす（初回はモデル読み込みで遅い） |
 | `[注意] Whisperを cuda で読み込めませんでした`（**Whisper の CPU フォールバック**） | cuDNN 9 / cuBLAS が見つからない。「マイク入力の環境」の `nvidia-cublas-cu12` と `nvidia-cudnn-cu12==9.*` を入れる（`mic_listener.py` が pip の DLL を自動で検索パスに足す）。CPU のままでよければ `whisper_device: "cpu"`（遅くなる） |
@@ -587,7 +594,7 @@ TTS サーバー（`127.0.0.1:18766`）：`POST /synthesize {text, style_caption
 py -3 -m unittest discover -s tests -t .
 ```
 
-Linux / macOS は `python3 -m unittest discover -s tests -t .`。偽の Ollama・偽の TTS・偽の時計・合成波形を使うので、Ollama・GPU・マイク・sounddevice・faster-whisper は不要です（約350件、1分強）。
+Linux / macOS は `python3 -m unittest discover -s tests -t .`。偽の Ollama・偽の TTS・偽の時計・合成波形を使うので、Ollama・GPU・マイク・sounddevice・faster-whisper は不要です（約380件、1分強）。
 
 ---
 
