@@ -24,7 +24,7 @@ from collections import deque
 from pathlib import Path
 
 from .audio import TTSError, wav_duration
-from .avatar import AvatarHub, NewsCard
+from .avatar import AvatarHub, NewsCard, ticker_state
 from .comments import PRIORITY_IDLE, PRIORITY_MIC, Comment, CommentFilter, CommentQueue
 from .idle import (
     IdleTalker,
@@ -166,8 +166,9 @@ class Controller:
         self.card = NewsCard(self.avatar, cfg)
         self._card_thread: threading.Thread | None = None
         self._card_check_sec = 0.25
-        # ページが（再）接続した時に、今のBGM・曲・カードを hello で渡す
-        self.avatar.hello_extra = lambda: {"media": self.media.page_state(), "news_card": self.card.page_state()}
+        # ページが（再）接続した時に、今のBGM・曲・カードとティッカーの設定（v1.12）を hello で渡す
+        self.avatar.hello_extra = lambda: {"media": self.media.page_state(), "news_card": self.card.page_state(),
+                                           "ticker": ticker_state(self.cfg)}
 
     # ------------------------------------------------------------------ 受付
 

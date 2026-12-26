@@ -153,6 +153,15 @@
     "ガジェット"
   ],
   "_idle_説明": "idle_weather_area（気象庁の府県予報区コード。230000＝愛知県）と idle_news_queries の「名古屋」は設定例。自分の地域に変える",
+  "ticker_enabled": true,
+  "ticker_messages": [
+    "コメントに反応しますが、AIなので間違えることがあります",
+    "完全ローカルで動くAITuberです",
+    "コメントお待ちしています！",
+    "曲はオリジナルソングを流しています"
+  ],
+  "ticker_speed_px_sec": 90,
+  "_ticker_説明": "アバターページ最下部に右から左へ流れる文字。ticker_messages を空リスト [] にするか ticker_enabled を false にすると出さない。速さはピクセル／秒",
   "launcher": {
     "_説明": "AITuber.exe（1個起動ランチャー）用。パスは AITuber.exe のあるフォルダ基準。README の「1個起動」を参照。",
     "ollama_exe": "",

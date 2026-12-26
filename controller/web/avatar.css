@@ -1,3 +1,7 @@
+:root {
+  /* ティッカー（v1.12）の高さ。表示中は bottom-stack をこの分だけ持ち上げる */
+  --ticker-h: clamp(30px, 5.4vh, 60px);
+}
 html, body {
   margin: 0;
   height: 100%;
@@ -29,6 +33,55 @@ html, body {
   gap: 1.2vh;
   pointer-events: none;
 }
+body.ticker-on #bottom-stack {
+  bottom: calc(4% + var(--ticker-h));
+}
+
+/* ---- ティッカー（v1.12）: 最下部の半透明の深緑バー＋上辺に緑のライン、白の太字が右から左へ流れる */
+#ticker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  height: var(--ticker-h);
+  overflow: hidden;
+  background: rgba(8, 52, 32, 0.78);
+  border-top: max(2px, 0.35vh) solid #3fd17a;
+  color: #fff;
+  pointer-events: none;
+}
+#ticker[hidden] {
+  display: none;
+}
+#ticker-track {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  font-size: clamp(15px, 2.9vh, 32px);
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+  will-change: transform;
+}
+/* 動きを減らす設定の時: 流さずに1件ずつ切り替えて静止表示（JS が .static を付ける） */
+#ticker.static #ticker-track {
+  right: 0;
+  justify-content: center;
+  padding: 0 2%;
+  transform: none;
+  will-change: auto;
+}
+#ticker.static #ticker-track > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 #subtitle {
   display: flex;
   justify-content: center;
@@ -112,11 +165,28 @@ html, body {
    YouTube縦配信は下部にコメント欄が重なるので、字幕とカードを持ち上げる。
    文字サイズは高さ(vh)基準だと大きくなりすぎるため幅(vw)基準にする */
 @media (max-aspect-ratio: 3/4) {
+  :root {
+    /* 縦配信はティッカーも画面幅基準で大きめに */
+    --ticker-h: clamp(40px, 9vw, 100px);
+  }
   #bottom-stack {
     left: 5%;
     right: 5%;
     bottom: 24%;
     gap: 1.2vw;
+  }
+  /* 縦配信は下部にコメント欄が重なるので、ティッカーは最上部に置く（2026-12-26 本人指摘） */
+  body.ticker-on #bottom-stack {
+    bottom: 24%;
+  }
+  #ticker {
+    top: 0;
+    bottom: auto;
+    border-top: none;
+    border-bottom: max(3px, 0.6vw) solid #3fd17a;
+  }
+  #ticker-track {
+    font-size: clamp(20px, 5vw, 54px);
   }
   #subtitle-text {
     font-size: clamp(20px, 5.6vw, 54px);

@@ -16,6 +16,7 @@
   news_card    {"id", "title", "summary", "source", "position": "bottom"|"top-right"}  v1.6 要約カード
   news_card_clear {"id", "reason": "timeout"|"next_utterance"}  カードを消す（フェードアウト）
   （hello には今出ているカード {"news_card": {...} | null} も入る）
+  （hello にはティッカーの設定 {"ticker": {"enabled", "messages", "speed_px_sec"}} も入る。v1.12）
 
 標準ライブラリのみ。
 """
@@ -358,3 +359,29 @@ class NewsCard:
         """（再）接続したページに渡す今のカード。"""
         with self._lock:
             return dict(self.current) if self.current else None
+
+
+# ---------------------------------------------------------------- ティッカー（v1.12）
+
+TICKER_SPEED_DEFAULT = 90.0
+
+
+def ticker_state(cfg: dict) -> dict:
+    """アバターページ最下部のティッカーの設定。hello でページに渡す。
+
+    ticker_enabled が false、またはメッセージが1件も無い（空文字だけも含む）なら enabled=false。
+    """
+    raw = cfg.get("ticker_messages")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        raw = []
+    messages = [str(m).strip() for m in raw if m is not None and str(m).strip()]
+    try:
+        speed = float(cfg.get("ticker_speed_px_sec", TICKER_SPEED_DEFAULT))
+    except (TypeError, ValueError):
+        speed = TICKER_SPEED_DEFAULT
+    if not speed > 0 or speed != speed or speed == float("inf"):
+        speed = TICKER_SPEED_DEFAULT
+    enabled = bool(cfg.get("ticker_enabled", True)) and bool(messages)
+    return {"enabled": enabled, "messages": messages if enabled else [], "speed_px_sec": speed}

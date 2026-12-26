@@ -151,6 +151,17 @@ DEFAULTS: dict[str, Any] = {
     "news_card_sec": 20,
     # 表示位置: "bottom"（字幕の上）/ "top-right"
     "news_card_position": "bottom",
+    # --- ティッカー（v1.12）: アバターページの最下部に、右から左へ流れる文字のバー
+    "ticker_enabled": True,
+    # 流す文。順に「　◆　」でつないで流す。空リストならバーを出さない
+    "ticker_messages": [
+        "コメントに反応しますが、AIなので間違えることがあります",
+        "完全ローカルで動くAITuberです",
+        "コメントお待ちしています！",
+        "曲はオリジナルソングを流しています",
+    ],
+    # 流れる速さ（画面上のピクセル／秒）
+    "ticker_speed_px_sec": 90,
     # --- BGM・オリジナルソング（v1.4、controller/media.py）
     # 鳴らす場所は audio_output に従う（browser＝アバターページ / local＝コントローラー（Windows））
     "bgm_enabled": False,

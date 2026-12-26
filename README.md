@@ -471,6 +471,15 @@ AITuber/
 - 音量がばらつく時は書き出し時にラウドネスを揃える（例: `ffmpeg -i in.mp3 -af loudnorm=I=-14:TP=-1.5 out.mp3`）。
 - フォルダが空・無い時は何もしません。
 
+### ティッカー（流れる文字）
+
+- アバターページの最下部に、半透明の深緑のバー（上辺に緑のライン）を出し、白の太字で `ticker_messages` を右から左へ流す。文は「　◆　」でつないで1本にし、左へ抜けきったらまた右端から。速さは `ticker_speed_px_sec`（ピクセル／秒）。
+- 既定の文：「コメントに反応しますが、AIなので間違えることがあります」「完全ローカルで動くAITuberです」「コメントお待ちしています！」「曲はオリジナルソングを流しています」。
+- 表示中は字幕・要約カード（`bottom`）をバーの高さぶん持ち上げるので重ならない。`ticker_enabled: false` か `ticker_messages: []` でバーを出さず、字幕・カードは従来の位置。
+- 縦配信（ブラウザソースが縦長）では、バーの高さと文字を画面幅基準で大きめにする。
+- OS・ブラウザの「視差効果を減らす（prefers-reduced-motion）」が有効な時は流さず、1件ずつ8秒ごとに切り替えて静止表示。
+- 設定はページが接続した時の `hello` で受け取る。config を変えたらコントローラーを再起動し、ページ（OBS のブラウザソース）を開き直すか再接続を待つ。
+
 ### 視聴者メモリ
 
 - コメント主を `service:名前` で `viewers.json` に記録し（初回・最終・回数・最後の発言）、LLM に渡す本文の前に注記を付ける。
@@ -515,6 +524,7 @@ AITuber/
 | `idle_topics` | 雑談の種11件 | 独り言の種 |
 | `idle_news_llm_summary` | true | ニュース1部目（概要）を LLM で読み上げ用に整える。false で原文の読み上げ |
 | `news_card_sec` / `news_card_position` | 20 / `bottom` | 要約カード |
+| `ticker_enabled` / `ticker_messages` / `ticker_speed_px_sec` | true / 4件 / 90 | アバターページ最下部に流れる文字。メッセージが空なら出さない |
 | `bgm_enabled` / `bgm_dir` / `bgm_volume` / `bgm_duck_volume` / `bgm_switch_sec` | false / `bgm` / 0.15 / 0.04 / 900 | BGM |
 | `song_dir` / `song_volume` / `song_duck_volume` / `song_interrupt` / `song_start_wait_sec` | `songs` / 0.8 / 0.25 / false / 60 | 曲 |
 | `song_end_announce` | true | 曲が最後まで流れたら曲名をアナウンスする |

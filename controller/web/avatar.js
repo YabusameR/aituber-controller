@@ -32,6 +32,7 @@ function debug() {
     `表情: ${state.expression}  口: ${state.mouth.toFixed(2)}  再生中: ${state.playing}`,
     state.audioBlocked ? "音声: ブラウザに止められている（クリックで有効化）" : "",
     state.newsCard ? `カード: ${state.newsCard}` : "",
+    state.ticker && state.ticker.enabled ? `ティッカー: ${state.ticker.count}件 ${state.ticker.speed}px/秒 ${state.ticker.mode}` : "",
     ...Object.entries(state.media).map(([ch, m]) => `${ch}: ${m.id} 音量${m.volume} ${m.playing ? "再生中" : "待ち"}`),
     ...state.errors.slice(-3),
   ].filter(Boolean).join("\n");
@@ -259,6 +260,95 @@ function hideCard(id) {
   el.classList.remove("show");
   cardHideTimer = setTimeout(() => { if (!state.newsCard) el.hidden = true; }, CARD_FADE_MS);
 }
+
+// ------------------------------------------------------------------ ティッカー（v1.12）
+// hello の ticker {enabled, messages, speed_px_sec} で設定する。文を「　◆　」でつないだ1本を、
+// 右端から入れて左端へ抜けたらまた右端から流す（requestAnimationFrame、speed_px_sec ピクセル／秒）。
+// 無効・メッセージ0件ならバーを隠し、bottom-stack も従来の位置に戻す（body.ticker-on を外す）。
+// prefers-reduced-motion では流さず、1件ずつ静止表示で切り替える。
+
+const TICKER_SEP = "　◆　";
+const TICKER_STATIC_MS = 8000;
+const TICKER_SPEED_DEFAULT = 90;
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const ticker = { key: "", messages: [], speed: TICKER_SPEED_DEFAULT, x: 0, last: 0, raf: 0, timer: 0, index: 0 };
+state.ticker = { enabled: false, count: 0, speed: TICKER_SPEED_DEFAULT, mode: "" }; // テスト・デバッグ用
+
+function tickerStop() {
+  cancelAnimationFrame(ticker.raf);
+  clearInterval(ticker.timer);
+  ticker.raf = 0;
+  ticker.timer = 0;
+}
+
+function tickerStep(now) {
+  const el = $("ticker"), track = $("ticker-track");
+  // タブが裏に回って rAF が止まっていた分は飛ばさない（最大0.25秒ぶんだけ進める）
+  const dt = ticker.last ? Math.min((now - ticker.last) / 1000, 0.25) : 0;
+  ticker.last = now;
+  ticker.x -= ticker.speed * dt;
+  if (ticker.x < -track.offsetWidth) ticker.x = el.clientWidth; // 左へ抜けきったら右端から
+  track.style.transform = `translateX(${ticker.x.toFixed(1)}px)`;
+  ticker.raf = requestAnimationFrame(tickerStep);
+}
+
+function tickerStart() {
+  tickerStop();
+  const el = $("ticker"), track = $("ticker-track");
+  const span = document.createElement("span");
+  track.replaceChildren(span);
+  if (reduceMotion.matches) {
+    el.classList.add("static");
+    track.style.transform = "";
+    ticker.index = 0;
+    const next = () => {
+      span.textContent = ticker.messages[ticker.index % ticker.messages.length];
+      ticker.index++;
+    };
+    next();
+    if (ticker.messages.length > 1) ticker.timer = setInterval(next, TICKER_STATIC_MS);
+    state.ticker.mode = "static";
+  } else {
+    el.classList.remove("static");
+    span.textContent = ticker.messages.join(TICKER_SEP);
+    ticker.x = el.clientWidth;
+    ticker.last = 0;
+    track.style.transform = `translateX(${ticker.x}px)`;
+    ticker.raf = requestAnimationFrame(tickerStep);
+    state.ticker.mode = "scroll";
+  }
+}
+
+function setTicker(t) {
+  const enabled = !!(t && t.enabled !== false);
+  const messages = enabled && t && Array.isArray(t.messages)
+    ? t.messages.map((m) => String(m ?? "").trim()).filter(Boolean)
+    : [];
+  const speed = Number(t && t.speed_px_sec) > 0 ? Number(t.speed_px_sec) : TICKER_SPEED_DEFAULT;
+  const el = $("ticker");
+  if (!messages.length) {
+    tickerStop();
+    ticker.key = "";
+    el.hidden = true;
+    $("ticker-track").replaceChildren();
+    document.body.classList.remove("ticker-on");
+    state.ticker = { enabled: false, count: 0, speed, mode: "" };
+    return;
+  }
+  el.hidden = false;
+  document.body.classList.add("ticker-on");
+  state.ticker.enabled = true;
+  state.ticker.count = messages.length;
+  state.ticker.speed = speed;
+  ticker.speed = speed;
+  const key = JSON.stringify(messages);
+  if (key === ticker.key) return; // 再接続で同じ文なら、流れている途中から続ける
+  ticker.key = key;
+  ticker.messages = messages;
+  tickerStart();
+}
+
+reduceMotion.addEventListener("change", () => { if (ticker.key) tickerStart(); });
 
 // ------------------------------------------------------------------ 口パクと音声
 
@@ -520,6 +610,7 @@ const handlers = {
     if (d.media) mediaSync(d.media);
     if (d.news_card) { if (d.news_card.id !== state.newsCard) showCard(d.news_card); }
     else if ("news_card" in d && state.newsCard) hideCard(null);
+    if ("ticker" in d) setTicker(d.ticker);
   },
   news_card(d) { showCard(d); },
   news_card_clear(d) { hideCard(d.id); },
