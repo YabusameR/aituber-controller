@@ -108,6 +108,41 @@ html, body {
 #news-card #news-card-summary:empty {
   display: none;
 }
+/* ---- 縦配信モード: ブラウザソースが縦長（9:16など）の時に自動で切り替わる。
+   YouTube縦配信は下部にコメント欄が重なるので、字幕とカードを持ち上げる。
+   文字サイズは高さ(vh)基準だと大きくなりすぎるため幅(vw)基準にする */
+@media (max-aspect-ratio: 3/4) {
+  #bottom-stack {
+    left: 5%;
+    right: 5%;
+    bottom: 24%;
+    gap: 1.2vw;
+  }
+  #subtitle-text {
+    font-size: clamp(20px, 5.6vw, 54px);
+  }
+  #news-card {
+    padding: 2.6vw 3.4vw 2.4vw;
+    border-radius: 3vw;
+  }
+  #news-card.pos-bottom {
+    width: 100%;
+  }
+  #news-card.pos-top-right {
+    top: 4%;
+    right: 5%;
+    width: 90%;
+  }
+  #news-card h2 {
+    font-size: clamp(17px, 4.6vw, 40px);
+  }
+  #news-card #news-card-summary {
+    font-size: clamp(15px, 3.8vw, 32px);
+  }
+  #news-card #news-card-source {
+    font-size: clamp(12px, 3vw, 24px);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   #news-card { transition: opacity 0.2s linear; translate: none; }
   #news-card.show, #news-card.pos-top-right, #news-card.pos-top-right.show { translate: none; }
