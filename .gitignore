@@ -6,6 +6,8 @@ config.json.new
 logs/
 out/
 viewers.json
+news_seen.json
+*.tmp
 subtitle.txt
 current_comment.txt
 *.log

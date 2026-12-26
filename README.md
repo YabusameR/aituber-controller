@@ -35,7 +35,7 @@
 - **独り言**: コメントが途切れたら、ニュース・天気・雑談の種から自分で話す。LLMが空いている間に次の独り言を先に作っておく（先読み）
 - **ニュース2部構成**: 記事の概要をLLMで読み上げ用に整えて読む（原文の範囲だけ。ダメなら原文のまま）→ LLMで感想＋視聴者への呼びかけ。画面に要約カードを出す
 - **BGM・曲紹介**: BGMを流し（喋る間は音量を下げる）、自分の曲を紹介してから流し、最後まで流れたら「聴いていただいたのは『曲名』でした」と締める
-- **視聴者メモリ**: 初見・再訪・常連で迎え方を変える
+- **視聴者メモリ**: 初見・再訪・常連で迎え方を変える。話した話題を短いメモに残し、次に来た時に「前は◯◯の話したね」と触れられる
 - **アバター**: 口パク・表情・瞬き・字幕・音声再生を1つのブラウザページで行い、OBS にはブラウザソースを1つ足すだけ
 
 ### 構成図
@@ -320,7 +320,7 @@ AITuber/
   tts_server.py
   mic_listener.py
   bgm/  songs/           ← 任意（音源）
-  logs/  viewers.json  subtitle.txt   （実行時に生成）
+  logs/  viewers.json  news_seen.json  subtitle.txt   （実行時に生成）
 ```
 
 ### 4. マイク入力の環境（任意）
@@ -437,7 +437,7 @@ py -3 send_comment.py --status
   - `/status` の `idle_talk` に `continuous`・`effective_idle_after_sec`・`effective_idle_interval_sec`。
   - 従来の間隔・長さに戻すには `"idle_continuous": false`。
 - 素材は `idle_rotation`（既定 `news, news, topic, news, song, news, weather`）の順に回す。取れなければ次へ、全滅なら `topic`。
-  - `news`：Googleニュースのキーワード RSS（`idle_news_queries` のテーマを巡回）。全滅なら `idle_news_feeds` のRSS。読んだ記事は見出しとURLで覚えて繰り返さない。
+  - `news`：Googleニュースのキーワード RSS（`idle_news_queries` のテーマを巡回）。全滅なら `idle_news_feeds` のRSS。読んだ記事は見出しとURLで覚えて繰り返さない（下の「ニュースの既読」）。
   - `weather`：気象庁の予報 JSON（`idle_weather_area`）。1周に1回まで。
   - `topic`：`idle_topics` からランダム（`{month}` は今の月）。
   - `song`：自分の曲の紹介と再生（下の「BGM・曲紹介」）。
@@ -480,10 +480,24 @@ AITuber/
 - 音量がばらつく時は書き出し時にラウドネスを揃える（例: `ffmpeg -i in.mp3 -af loudnorm=I=-14:TP=-1.5 out.mp3`）。
 - フォルダが空・無い時は何もしません。
 
+### ニュースの既読（同じニュースを繰り返さない）
+
+- **ファイルに残す**：読んだ記事（喋り始めた時点）の見出し・URL・読んだ日時を `news_seen_path`（既定 `news_seen.json`、config.json と同じフォルダ）に書き、起動時に読み込む。再起動しても同じ記事は読まない。先読みしただけ（まだ喋っていない）の記事は書かない。
+  - 上限は `news_seen_max`（既定 500件）。超えたら古い順に消す。ファイルが無い・壊れている時は空から始める。
+  - 中身の例：`{"version": 1, "items": [{"title": "見出し", "link": "https://…", "read_at": 1798000000.0, "read_at_text": "2026-12-26 21:00:00"}]}`（`read_at_text` は人が見るため）。
+  - 既読をリセットしたい時は、コントローラーを止めてから `news_seen.json` を消す。
+- **似た見出しも既読扱い**：既読の見出しと次の両方を満たす見出しは、同じ話題の別媒体記事とみなして飛ばす。別の話題を誤って落とさないよう保守的にしてある。
+  1. 文字2-gram（全角半角・大小文字をそろえ、記号・空白・【速報】などを除く）の Dice 係数が `news_similar_threshold`（既定 0.6）以上。
+  2. 片方の見出しの語（漢字・カタカナ・ひらがな3字以上・英数字のまとまり）が、もう片方にほぼ全部含まれる。
+  3. 数字が食い違わない（両方に相手に無い数字がある時は別。「震度3」と「震度4」）。4字未満の見出しは完全一致だけ。
+  - 例（同じ扱い）：「OpenAI、新モデルGPT-6を発表」と「OpenAIが新モデル「GPT-6」発表」。例（別の話題として読む）：「札幌で初雪を観測」と「仙台で初雪を観測」。
+  - 言い回しが大きく違う同じ話題は見逃すことがある（落としすぎるより読む方に倒している）。`news_similar_threshold: 0` で類似判定を切る。
+- **全部既読なら飛ばす**：テーマ・フォールバックのフィードを全部見ても未読が無い時は、古いニュースを蒸し返さず、ローテーションの次のソース（topic / weather / song）に回す。
+
 ### ティッカー（流れる文字）
 
 - アバターページの最下部に、半透明の深緑のバー（上辺に緑のライン）を出し、白の太字で `ticker_messages` を右から左へ流す。文は「　◆　」でつないで1本にし、左へ抜けきったらまた右端から。速さは `ticker_speed_px_sec`（ピクセル／秒）。
-- 既定の文：「コメントに反応しますが、AIなので間違えることがあります」「完全ローカルで動くAITuberです」「コメントお待ちしています！」「曲はオリジナルソングを流しています」。
+- 既定の文：「コメントに反応しますが、AIなので間違えることがあります」「完全ローカルで動くAITuberです」「コメントお待ちしています！」「曲はオリジナルソングを流しています」「話している内容はAI自身の話であり、配信者本人の経験談や意見ではありません」。
 - 表示中は字幕・要約カード（`bottom`）をバーの高さぶん持ち上げるので重ならない。`ticker_enabled: false` か `ticker_messages: []` でバーを出さず、字幕・カードは従来の位置。
 - 縦配信（ブラウザソースが縦長）では、バーの高さと文字を画面幅基準で大きめにする。
 - OS・ブラウザの「視差効果を減らす（prefers-reduced-motion）」が有効な時は流さず、1件ずつ8秒ごとに切り替えて静止表示。
@@ -495,6 +509,23 @@ AITuber/
   - 初見（記録なし）→ 自己紹介を添えて迎える / 再訪（この配信で初コメ）→「3日ぶり」など久しぶり感 / 常連（通算 `viewer_regular_threshold` 回以上）→ 気安く / この配信で2回目以降 → 注記なし。
 - 会話履歴には注記なしで残す。配信者・マイク・`/say`・独り言には使わない。
 - `viewers.json` には視聴者の名前が入るので、公開リポジトリに入れないでください（`.gitignore` 済み）。記録を消す時はコントローラーを止めてから削除。
+
+`viewers.json` の項目（キーは `service:名前`）：
+
+| 項目 | 内容 |
+|---|---|
+| `first_seen` / `last_seen` | 初めて・最後にコメントした時刻（UNIX秒） |
+| `comment_count` | 通算コメント数 |
+| `last_text` | 最後のコメント（40字まで） |
+| `memo` | 話題メモ（`viewer_memo_max_chars` 字まで）。まだメモが無い人はこの項目自体が無い。`memo` の無い古いファイルもそのまま読める |
+
+#### 話題メモ
+
+- コメントへの返答の後、専用スレッドが1件ずつ（直列に）「既存のメモ＋今回のやり取り」から LLM で新しいメモを作る。残すのは次回の会話に使えること（話した話題・好きなもの・趣味など）だけで、個人情報（本名・住所・年齢・職業・連絡先など）は書かせず、推測で足させない。
+- 挨拶・相づちだけなら LLM が「変更なし」と答えて既存のメモのまま。失敗・空の応答でも既存のメモのまま（空の応答は `num_predict` を2倍にして1回だけやり直す）。
+- 返答・独り言が優先：LLM が空いている時だけ更新し、更新中にコメントや独り言の先読みが来たら取り消して後でやり直す。最後の返答から `viewer_memo_delay_sec` 秒たってから、続けてコメントしている人はまとめて1回で更新する。
+- その人のこの配信で**最初の**コメントにだけ、注記にメモを添えて LLM に渡す（例：`（この人のメモ: 競馬が好き。前回は名古屋めしの話をした。前に話したことに自然に触れてよい。…）`）。2回目以降・会話履歴には入れない。
+- メモを直す・消す時はコントローラーを止めてから `viewers.json` の `memo` を編集する。
 
 ---
 
@@ -535,12 +566,14 @@ AITuber/
 | `idle_weather_area` | `230000`（例: 愛知県） | 気象庁の府県予報区コード |
 | `idle_topics` | 雑談の種11件 | 独り言の種 |
 | `idle_news_llm_summary` | true | ニュース1部目（概要）を LLM で読み上げ用に整える。false で原文の読み上げ |
+| `news_seen_path` / `news_seen_max` / `news_similar_threshold` | `news_seen.json` / 500 / 0.6 | ニュースの既読記録・上限・似た見出しの判定（0 で類似判定なし）。`news_seen_path` を空にすると保存しない |
 | `news_card_sec` / `news_card_position` | 20 / `bottom` | 要約カード |
-| `ticker_enabled` / `ticker_messages` / `ticker_speed_px_sec` | true / 4件 / 90 | アバターページ最下部に流れる文字。メッセージが空なら出さない |
+| `ticker_enabled` / `ticker_messages` / `ticker_speed_px_sec` | true / 5件 / 90 | アバターページ最下部に流れる文字。メッセージが空なら出さない |
 | `bgm_enabled` / `bgm_dir` / `bgm_volume` / `bgm_duck_volume` / `bgm_switch_sec` | false / `bgm` / 0.15 / 0.04 / 900 | BGM |
 | `song_dir` / `song_volume` / `song_duck_volume` / `song_interrupt` / `song_start_wait_sec` | `songs` / 0.8 / 0.25 / false / 60 | 曲 |
 | `song_end_announce` | true | 曲が最後まで流れたら曲名をアナウンスする |
 | `viewer_memory_enabled` / `viewer_memory_path` / `viewer_regular_threshold` | true / `viewers.json` / 20 | 視聴者メモリ |
+| `viewer_memo_enabled` / `viewer_memo_max_chars` / `viewer_memo_delay_sec` | true / 120 / 10 | 話題メモ（視聴者メモリが有効な時だけ） |
 | `launcher.tts_checkpoint` / `tts_codec_repo` / `tts_ref_wavs` | `tts/model/…` | TTS の重み / コーデック（weights.pth）/ 参照音声 |
 | `launcher.existing_ollama` | `use` | 既に動いている Ollama を使うか（`stop`） |
 | `launcher.tts_ready_timeout_sec` | 600 | TTS の読み込み待ち上限 |
@@ -583,7 +616,7 @@ AITuber/
 | POST | `/say` | `{text, use_llm?, add_to_history?}` 手動発話（最優先）。`use_llm: false`（既定）はそのまま読む |
 | POST | `/control` | `{action}`：`pause` / `resume` / `skip` / `clear_queue` / `clear_history` / `bgm_start` / `bgm_stop` / `bgm_next` / `song_stop` |
 | GET | `/health` | `{"ok": true}` |
-| GET | `/status` | 状態・キュー・直近の発話・カウンター・独り言（ずっと喋り続けるモードと実効の待ち秒数を含む）・先読み・メディア・視聴者メモリ |
+| GET | `/status` | 状態・キュー・直近の発話・カウンター・独り言（ずっと喋り続けるモードと実効の待ち秒数を含む）・先読み・メディア・視聴者メモリ・話題メモ（`viewer_memo`：更新待ち・更新・変更なし・失敗の数） |
 | GET | `/avatar` | アバターページ（`?debug=1` / `?renderer=placeholder` / `?bg=…`） |
 | GET | `/avatar/events` | SSE（`hello` / `expression` / `speak_start` / `speak_end` / `idle` / `media_play` / `media_stop` / `media_volume` / `news_card` / `news_card_clear`） |
 | GET | `/media/bgm/<file>` `/media/song/<file>` | 音源（Range 対応。フォルダ直下の mp3/wav/ogg だけ） |
@@ -599,7 +632,7 @@ TTS サーバー（`127.0.0.1:18766`）：`POST /synthesize {text, style_caption
 py -3 -m unittest discover -s tests -t .
 ```
 
-Linux / macOS は `python3 -m unittest discover -s tests -t .`。偽の Ollama・偽の TTS・偽の時計・合成波形を使うので、Ollama・GPU・マイク・sounddevice・faster-whisper は不要です（約400件、1分強）。
+Linux / macOS は `python3 -m unittest discover -s tests -t .`。偽の Ollama・偽の TTS・偽の時計・合成波形を使うので、Ollama・GPU・マイク・sounddevice・faster-whisper は不要です（約460件、1分半ほど）。
 
 ---
 

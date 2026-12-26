@@ -202,7 +202,8 @@ class TestTalker(unittest.TestCase):
             prev = m.key
 
     def test_used_set_is_bounded(self):
-        t = IdleTalker(cfg_with(), fetch=FakeFetch({}))
+        # v1.17: 上限は news_seen_max（既定 500）。ここでは 200 を指定して確かめる
+        t = IdleTalker(cfg_with(news_seen_max=200), fetch=FakeFetch({}))
         for i in range(250):
             t.mark_used(f"t{i}")
         self.assertEqual(len(t._used_set), 200)

@@ -155,6 +155,14 @@ DEFAULTS: dict[str, Any] = {
     "idle_news_llm_summary": True,
     # テーマが全部取れない時のフォールバックのフィード
     "idle_news_feeds": list(DEFAULT_NEWS_FEEDS),
+    # --- ニュースの既読記録（v1.17）: 読んだ記事（見出し・URL・読んだ日時）をファイルに残し、再起動しても繰り返さない。
+    # 空文字なら保存しない（その配信の間だけ覚える）
+    "news_seen_path": "news_seen.json",
+    # 覚えておく記事数の上限（超えたら古い順に消す）
+    "news_seen_max": 500,
+    # 既読の見出しと似ている見出し（同じ話題の別媒体記事）も既読扱いにする類似度（文字2-gramの Dice 係数）。
+    # 似ていても、片方の語がもう片方にほぼ全部含まれる時だけ同じとみなす（別話題を落とさない）。0 で類似判定をしない
+    "news_similar_threshold": 0.6,
     # 気象庁の府県予報区コード（230000 = 愛知県。設定例。自分の地域のコードに変える）
     "idle_weather_area": "230000",
     # 独り言の種（{month} は今の月に置き換わる）
@@ -172,6 +180,7 @@ DEFAULTS: dict[str, Any] = {
         "完全ローカルで動くAITuberです",
         "コメントお待ちしています！",
         "曲はオリジナルソングを流しています",
+        "話している内容はAI自身の話であり、配信者本人の経験談や意見ではありません",
     ],
     # 流れる速さ（画面上のピクセル／秒）
     "ticker_speed_px_sec": 90,
@@ -211,9 +220,16 @@ DEFAULTS: dict[str, Any] = {
     "viewer_memory_max": 2000,
     # 通算コメント数がこれ以上なら常連扱い
     "viewer_regular_threshold": 20,
+    # --- 話題メモ（v1.16）: 返答の後にLLMで視聴者ごとのメモを更新し、次の配信の最初のコメントで注記に添える
+    # （viewer_memory_enabled が false なら動かない）
+    "viewer_memo_enabled": True,
+    # メモの最大文字数
+    "viewer_memo_max_chars": 120,
+    # 最後の返答からこの秒数たってから更新する（続けてコメントしている間はまとめて1回にする）
+    "viewer_memo_delay_sec": 10,
 }
 
-PATH_KEYS = ("audio_out_dir", "subtitle_path", "comment_subtitle_path", "log_dir", "avatar_iki_dir", "bgm_dir", "song_dir", "viewer_memory_path")
+PATH_KEYS = ("audio_out_dir", "subtitle_path", "comment_subtitle_path", "log_dir", "avatar_iki_dir", "bgm_dir", "song_dir", "viewer_memory_path", "news_seen_path")
 
 
 def load_config(path: str | os.PathLike | None = None, overrides: dict | None = None) -> dict:

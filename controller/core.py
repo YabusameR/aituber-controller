@@ -8,6 +8,7 @@
 - 独り言は LLM が空いている時に1件先読みしておき、無言になったら待たずに喋る（v1.8）
 - BGM（喋っている間は下げる）と、曲紹介つきのオリジナルソング再生（controller/media.py）
 - 視聴者メモリ: 初見・再訪・常連でLLMへの注記を変える（controller/viewers.py）
+- 話題メモ（v1.16）: 返答の後にLLMで視聴者ごとのメモを更新し、次の配信の最初のコメントで注記に添える
 """
 
 from __future__ import annotations
@@ -41,17 +42,9 @@ from .idle import (
 from .media import MediaManager, build_song_end_text, make_backend
 from .llm import ChatHistory, LLMCancelled, LLMEmpty, LLMError, format_comment, time_greeting_note, time_no_greeting_note
 from .textproc import postprocess_reply, split_sentences, strip_emoji
-from .viewers import ViewerMemory, build_note, viewer_key
+from .viewers import ViewerMemory, ViewerMemoUpdater, build_memo_note, build_note, clean_memo, viewer_key
 
 log = logging.getLogger("aituber")
-
-
-def _speaker_names(cfg: dict) -> tuple[str, ...]:
-    """config の speaker_names（応答の先頭から消す話者名）を tuple にする。"""
-    names = cfg.get("speaker_names") or []
-    if isinstance(names, str):
-        names = [names]
-    return tuple(str(n) for n in names if str(n).strip())
 
 
 def _accepts_options(fn) -> bool:
@@ -61,6 +54,14 @@ def _accepts_options(fn) -> bool:
     except (TypeError, ValueError):
         return False
     return "options" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _speaker_names(cfg: dict) -> tuple[str, ...]:
+    """config の speaker_names（応答の先頭から消す話者名）を tuple にする。"""
+    names = cfg.get("speaker_names") or []
+    if isinstance(names, str):
+        names = [names]
+    return tuple(str(n) for n in names if str(n).strip())
 
 
 def write_text_file(path: str, text: str) -> None:
@@ -138,7 +139,8 @@ class Controller:
         # 最後に喋り終えた時刻（time.monotonic）。マイク側のクールダウン判定に /status で渡す
         self._last_speech_end: float | None = None
         # アイドルトーク
-        self.idle = IdleTalker(cfg)
+        # ニュースの既読記録（v1.17）は news_seen_path に保存し、起動時に読み込む
+        self.idle = IdleTalker(cfg, seen_path=cfg.get("news_seen_path") or None)
         self._idle_thread: threading.Thread | None = None
         self._started_at = time.monotonic()
         self._last_idle_at: float | None = None
@@ -171,6 +173,13 @@ class Controller:
         self.idle.song_available = self.media.song_available
         # 視聴者メモリ（初見・再訪・常連）
         self.viewers = ViewerMemory.from_config(cfg, clock=clock) if cfg.get("viewer_memory_enabled", True) else None
+        # 話題メモ（v1.16）。返答・独り言の後回しで、1件ずつ LLM で更新する
+        self.viewer_memo: ViewerMemoUpdater | None = None
+        if self.viewers is not None and cfg.get("viewer_memo_enabled", True):
+            self.viewer_memo = ViewerMemoUpdater(
+                self.viewers, self._memo_chat, self._llm_free_for_memo, self.events,
+                delay_sec=float(cfg.get("viewer_memo_delay_sec", 10) or 0),
+            )
         # アイドルトーク（news / song）の要約カード（v1.6）
         self.card = NewsCard(self.avatar, cfg)
         self._card_thread: threading.Thread | None = None
@@ -217,6 +226,9 @@ class Controller:
             log.exception("視聴者記録の更新でエラー")
             return None
         c.viewer_note = build_note(info)
+        if self.viewer_memo is not None and info.memo:
+            # 話題メモはこの配信で最初のコメントの時だけ（info.memo はその時だけ入る）
+            c.viewer_note += build_memo_note(info.memo)
         return info.kind
 
     def submit_say(self, text: str, use_llm: bool = False, add_to_history: bool = False, name: str = "") -> dict:
@@ -246,6 +258,8 @@ class Controller:
         if c.kind != "say" and not c.prepared_reply:
             # LLM を使う返答が来た: 先読みの生成は打ち切って返答を先に（作り終えた候補は残す）
             self._cancel_prefetch()
+            if self.viewer_memo is not None:
+                self.viewer_memo.cancel()  # 話題メモの更新も後回し（やり取りは残して後でやり直す）
         dropped = self.queue.put(c)
         if dropped is not None:
             self.counters["dropped"] += 1
@@ -307,6 +321,11 @@ class Controller:
                 "enabled": self.viewers is not None,
                 "count": len(self.viewers) if self.viewers is not None else 0,
             },
+            "viewer_memo": {
+                "enabled": self.viewer_memo is not None,
+                "pending": self.viewer_memo.pending() if self.viewer_memo is not None else 0,
+                **(dict(self.viewer_memo.counts) if self.viewer_memo is not None else {}),
+            },
         }
 
     # ------------------------------------------------------------------ ワーカー
@@ -321,6 +340,8 @@ class Controller:
         self._idle_thread.start()
         self._card_thread = threading.Thread(target=self._card_loop, name="news-card", daemon=True)
         self._card_thread.start()
+        if self.viewer_memo is not None:
+            self.viewer_memo.start()
         try:
             self.media.start()
         except Exception:  # BGMが鳴らなくても配信は止めない
@@ -330,6 +351,8 @@ class Controller:
         self._stop.set()
         self._cancel_pending_song("shutdown")
         self._cancel_prefetch()
+        if self.viewer_memo is not None:
+            self.viewer_memo.stop(timeout)
         self._skip.set()
         if self._thread:
             self._thread.join(timeout)
@@ -465,6 +488,9 @@ class Controller:
 
         if user_msg is not None and not used_fallback and c.add_to_history:
             self.history.add(c.history_text or user_msg, reply)
+        if (self.viewer_memo is not None and c.kind == "comment" and not used_fallback
+                and not c.is_mic and not c.is_owner):
+            self.viewer_memo.submit(c.service, c.name, c.text, reply)
         elif c.kind == "say" and c.add_to_history:
             # 自律発話を文脈に残したい場合: アシスタント側の発言として残す
             self.history.add("（配信の流れ）", reply)
@@ -692,26 +718,29 @@ class Controller:
         except (TypeError, ValueError):
             return 120
 
-    def _chat_once(self, messages: list[dict], limit: int, cancel, options: dict | None) -> tuple[str, str]:
-        """LLM → 後処理。(返答, 空だった理由)。空でなければ理由は ""。空以外の失敗は例外のまま。"""
+    def _chat_once(self, messages: list[dict], limit: int, cancel, options: dict | None, post=None) -> tuple[str, str]:
+        """LLM → 後処理。(返答, 空だった理由)。空でなければ理由は ""。空以外の失敗は例外のまま。
+
+        post を渡すと postprocess_reply の代わりにそれで整える（話題メモ用。v1.16）。
+        """
         try:
             raw = self._llm_chat(messages, cancel, options=options)
         except LLMCancelled:
             raise
         except LLMEmpty as e:
             return "", str(e)
-        reply = postprocess_reply(raw, limit, _speaker_names(self.cfg))
+        reply = post(raw) if post is not None else postprocess_reply(raw, limit, _speaker_names(self.cfg))
         return (reply, "") if reply else ("", "後処理で空になった")
 
     def _chat_reply(
         self, messages: list[dict], limit: int, cancel: threading.Event | None = None, options: dict | None = None,
-        what: str = "",
+        what: str = "", post=None,
     ) -> str:
         """LLM の返答を作る。空（後処理の後も含む）なら同じプロンプトで num_predict を2倍にして1回だけやり直す（v1.13）。
 
         thinking モデルが num_predict を思考で使い切って本文が空になるのを救う。やり直しても空なら LLMError。
         """
-        reply, reason = self._chat_once(messages, limit, cancel, options)
+        reply, reason = self._chat_once(messages, limit, cancel, options, post)
         if reply:
             return reply
         if not self.cfg.get("llm_empty_retry", True):
@@ -720,12 +749,23 @@ class Controller:
             raise LLMCancelled("取り消し")
         n = self._base_num_predict(options) * 2
         log.warning("LLM空応答のため num_predict を %d に増やして再試行（%s: %s）", n, what or "-", reason)
-        retry_reply, retry_reason = self._chat_once(messages, limit, cancel, {**(options or {}), "num_predict": n})
+        retry_reply, retry_reason = self._chat_once(messages, limit, cancel, {**(options or {}), "num_predict": n}, post)
         self.events.write("llm_empty_retry", what=what, reason=reason, num_predict=n, ok=bool(retry_reply))
         if retry_reply:
             log.info("再試行で返答を作れた（%s）", what or "-")
             return retry_reply
         raise LLMError(f"{reason}（num_predict={n} で再試行しても{retry_reason or '空'}）")
+
+    def _memo_chat(self, messages: list[dict], cancel: threading.Event) -> str:
+        """話題メモの更新（v1.16）。空応答は v1.13 と同じく num_predict を2倍にして1回だけやり直す。"""
+        max_chars = self.viewers.memo_max_chars if self.viewers is not None else 120
+        return self._chat_reply(
+            messages, 0, cancel, what="viewer_memo", post=lambda raw: clean_memo(postprocess_reply(raw, 0), max_chars)
+        )
+
+    def _llm_free_for_memo(self) -> bool:
+        """返答・独り言（先読み含む）が LLM を使っていない時だけ話題メモを更新する。"""
+        return self._llm_free_for_prefetch() and not self._prefetch_running()
 
     def _idle_timing(self, now: float) -> tuple[float, float | None]:
         """(無言の秒数, 前回アイドルからの秒数)。"""
@@ -890,6 +930,8 @@ class Controller:
             self._prefetch_active = True
             th = threading.Thread(target=self._prefetch_run, args=(cancel,), name="idle-prefetch", daemon=True)
             self._prefetch_thread = th
+        if self.viewer_memo is not None:
+            self.viewer_memo.cancel()  # 独り言が先。話題メモの更新は後でやり直す
         th.start()
         return True
 

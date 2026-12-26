@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
+import os
 import random
 import re
 import threading
@@ -19,10 +21,13 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from .media import build_song_prompt
 from .textproc import html_to_text, postprocess_reply
+
+log = logging.getLogger(__name__)
 
 USER_AGENT = "aituber-controller/1.3 (idle-talk; +local)"
 FETCH_TIMEOUT_SEC = 5
@@ -86,7 +91,10 @@ LEAD_SUMMARY_MAX = 100  # 概要読み上げ（ニュース1部目）に使う�
 CARD_SUMMARY_MAX = 120  # 要約カード（アバターページ）に出す概要の長さ
 FEED_NAME_MAX = 30
 HISTORY_MAX = 60
-USED_MAX = 200
+USED_MAX = 500  # 既読記事の上限（v1.17 で 200→500。config の news_seen_max で上書き）
+# 見出しの類似判定（v1.17）: 文字2-gramの Dice 係数がこれ以上で、しかも片方の見出しの語が
+# もう片方にほぼ全部含まれる時だけ「同じ話題」とみなす（別話題を落とさないよう保守的に）
+NEWS_SIMILAR_THRESHOLD = 0.6
 
 
 # ---------------------------------------------------------------- 判定
@@ -250,6 +258,80 @@ def _same_as_title(summary: str, title: str, source: str = "") -> bool:
     if source:
         s = s.replace(_norm(source), "")
     return s == t or (len(s) <= len(t) + 2 and (s.startswith(t) or t.startswith(s)))
+
+
+# ---------------------------------------------------------------- 見出しの類似判定（v1.17）
+
+_TAG_RE = re.compile(r"【[^】]*】|\[[^\]]*\]|［[^］]*］")
+_WORD_RE = re.compile(r"[一-龥々〆ヵヶ]{2,}|[ァ-ヴー]{2,}|[ぁ-ゖ]{3,}|[a-z0-9][a-z0-9.\-]*")
+_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _headline_base(title: str) -> str:
+    """全角半角・大小文字をそろえ、【速報】などのタグを外す。"""
+    return _TAG_RE.sub("", unicodedata.normalize("NFKC", title or "").lower())
+
+
+def _headline_key(title: str) -> str:
+    """比較用の見出し: 記号・空白を除いた文字列。"""
+    return re.sub(r"[\W_]+", "", _headline_base(title))
+
+
+def _bigrams(text: str) -> set[str]:
+    return {text[i:i + 2] for i in range(len(text) - 1)}
+
+
+@dataclass(frozen=True)
+class HeadlineSig:
+    """見出しの比較用データ（既読の見出しごとに1回だけ作る）。"""
+    key: str
+    grams: frozenset
+    words: tuple
+    nums: frozenset
+
+    @classmethod
+    def of(cls, title: str) -> "HeadlineSig":
+        base = _headline_base(title)
+        key = re.sub(r"[\W_]+", "", base)
+        words = tuple(dict.fromkeys(w for w in (re.sub(r"[\W_]+", "", x) for x in _WORD_RE.findall(base)) if w))
+        return cls(key, frozenset(_bigrams(key)), words, frozenset(_NUM_RE.findall(base)))
+
+
+def _words_covered(a: HeadlineSig, b: HeadlineSig) -> bool:
+    """a の語（漢字・カタカナ・ひらがな3字以上・英数字のまとまり）が b にほぼ全部あるか。"""
+    for w in a.words:
+        if w in b.key:
+            continue
+        g = _bigrams(w)
+        if not g or len(g & b.grams) / len(g) < 0.6:  # 「卒業発表」と「卒業を発表」くらいの揺れは同じ語
+            return False
+    return True
+
+
+def similar_headlines(a: str | HeadlineSig, b: str | HeadlineSig, threshold: float = NEWS_SIMILAR_THRESHOLD) -> bool:
+    """同じ話題の別見出し（別媒体・言い回し違い）か。保守的に判定する。
+
+    - 記号・空白・【速報】を除いて同じなら同じ
+    - 短すぎる見出し（4字未満）は完全一致だけ
+    - 数字が食い違う（両方に相手に無い数字がある。「震度3」と「震度4」）なら別
+    - 文字2-gramの Dice 係数が threshold 以上、かつ片方の語がもう片方にほぼ全部含まれる時だけ同じ
+      （「北海道で…」と「青森県で…」は地名が両方にしか無いので別）
+    """
+    sa = a if isinstance(a, HeadlineSig) else HeadlineSig.of(a)
+    sb = b if isinstance(b, HeadlineSig) else HeadlineSig.of(b)
+    if not sa.key or not sb.key:
+        return False
+    if sa.key == sb.key:
+        return True
+    if threshold <= 0 or threshold > 1 or min(len(sa.key), len(sb.key)) < 4:
+        return False
+    if (sa.nums - sb.nums) and (sb.nums - sa.nums):
+        return False
+    dice = 2 * len(sa.grams & sb.grams) / (len(sa.grams) + len(sb.grams))
+    if dice < threshold:
+        return False
+    return _words_covered(sa, sb) or _words_covered(sb, sa)
+
 
 
 def google_news_url(query: str) -> str:
@@ -605,14 +687,27 @@ class IdleMaterial:
 class IdleTalker:
     """ソースのローテーション・素材取得・重複回避を持つ。"""
 
-    def __init__(self, cfg: dict, fetch: Callable[[str], bytes] = fetch_url, rng: random.Random | None = None) -> None:
+    def __init__(self, cfg: dict, fetch: Callable[[str], bytes] = fetch_url, rng: random.Random | None = None,
+                 seen_path: str | os.PathLike | None = None) -> None:
+        """seen_path: 既読記録ファイル（v1.17。Controller が config の news_seen_path を渡す）。None なら保存しない。"""
         self.cfg = cfg
         self.fetch = fetch
         self.rng = rng or random.Random()
         self._lock = threading.Lock()
         self._rotation = 0
-        self._used: deque[tuple[str, str]] = deque()
+        # 既読記事 (見出し, URL, 読んだ時刻 time.time())。古い順
+        self._used: deque[tuple[str, str, float]] = deque()
         self._used_set: set[str] = set()
+        self._used_sigs: dict[str, HeadlineSig] = {}  # 見出し → 類似判定用データ
+        try:
+            self._used_max = max(1, int(cfg.get("news_seen_max", USED_MAX)))
+        except (TypeError, ValueError):
+            self._used_max = USED_MAX
+        try:
+            self._similar_threshold = float(cfg.get("news_similar_threshold", NEWS_SIMILAR_THRESHOLD))
+        except (TypeError, ValueError):
+            self._similar_threshold = NEWS_SIMILAR_THRESHOLD
+        self.seen_path: Path | None = Path(seen_path) if seen_path else None
         self._last_topic: str | None = None
         self._feed_index = 0
         self._query_index = 0  # 次に試すニューステーマ
@@ -622,6 +717,9 @@ class IdleTalker:
         self.song_picker: Callable[[], tuple[str, str] | None] | None = None
         # 今、曲を流せるか（音源がある・ページが開いている・再生中でない）。None なら picker だけで判断
         self.song_available: Callable[[], bool] | None = None
+        # 全部既読・取得失敗でニュースが無かった回数（v1.17。ログ・テスト用）
+        self.news_exhausted = 0
+        self.load_seen()
 
     # --- 状態
     def sources(self) -> list[str]:
@@ -642,21 +740,88 @@ class IdleTalker:
             return False
 
     def is_used(self, title: str, link: str = "") -> bool:
-        """既読か（見出し・URLのどちらかが一致したら既読。同じ記事を別テーマで拾っても繰り返さない）。"""
-        return title in self._used_set or (bool(link) and link in self._used_set)
+        """既読か（見出し・URLのどちらかが一致したら既読。同じ記事を別テーマで拾っても繰り返さない）。
 
-    def mark_used(self, title: str, link: str = "") -> None:
-        """記事を既読にする（見出しとURLの両方で覚える。上限は記事 USED_MAX 件）。"""
-        if not title or self.is_used(title, link):
+        v1.17: 既読の見出しと似ている見出し（同じ話題の別媒体記事）も既読扱いにする（similar_headlines）。
+        """
+        if title in self._used_set or (bool(link) and link in self._used_set):
+            return True
+        if not title or self._similar_threshold <= 0:
+            return False
+        sig = HeadlineSig.of(title)
+        return any(similar_headlines(sig, s, self._similar_threshold) for s in self._used_sigs.values())
+
+    def mark_used(self, title: str, link: str = "", read_at: float | None = None, save: bool = True) -> None:
+        """記事を既読にする（見出しとURLの両方で覚える。上限は記事 news_seen_max 件）。
+
+        news_seen_path があればファイルにも書く（再起動しても繰り返さない。v1.17）。
+        """
+        if not title or title in self._used_set or (link and link in self._used_set):
             return
-        self._used.append((title, link))
+        self._used.append((title, link, time.time() if read_at is None else float(read_at)))
         self._used_set.add(title)
+        self._used_sigs[title] = HeadlineSig.of(title)
         if link:
             self._used_set.add(link)
-        while len(self._used) > USED_MAX:
-            old_title, old_link = self._used.popleft()
+        while len(self._used) > self._used_max:
+            old_title, old_link, _ = self._used.popleft()
             self._used_set.discard(old_title)
+            self._used_sigs.pop(old_title, None)
             self._used_set.discard(old_link)
+        if save:
+            self.save_seen()
+
+    # --- 既読の保存（v1.17）
+    def load_seen(self) -> None:
+        """news_seen_path の既読記録を読み込む（無い・壊れていれば空から）。"""
+        if self.seen_path is None or not self.seen_path.exists():
+            return
+        try:
+            data = json.loads(self.seen_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as e:
+            log.warning("ニュースの既読記録を読めない（空から始める）: %s", e)
+            return
+        items = data.get("items") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            title = str(it.get("title") or "").strip()
+            link = str(it.get("link") or "").strip()
+            try:
+                read_at = float(it.get("read_at") or 0)
+            except (TypeError, ValueError):
+                read_at = 0.0
+            if title:
+                self.mark_used(title, link, read_at, save=False)
+
+    def save_seen(self) -> None:
+        if self.seen_path is None:
+            return
+        items = [
+            {"title": t, "link": l, "read_at": round(at, 3),
+             "read_at_text": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at))}
+            for t, l, at in self._used
+        ]
+        data = json.dumps({"version": 1, "items": items}, ensure_ascii=False, indent=1)
+        try:
+            self.seen_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            log.warning("ニュースの既読記録を保存できない: %s", e)
+            return
+        tmp = self.seen_path.with_name(self.seen_path.name + ".tmp")
+        for _ in range(5):
+            try:
+                tmp.write_text(data, encoding="utf-8")
+                os.replace(tmp, self.seen_path)
+                return
+            except PermissionError:  # Windowsで他が開いている時
+                time.sleep(0.05)
+            except OSError as e:
+                log.warning("ニュースの既読記録を保存できない: %s", e)
+                return
+        log.warning("ニュースの既読記録を保存できない: %s", self.seen_path)
 
     # --- 素材
     def news_material(self) -> dict | None:
@@ -750,11 +915,17 @@ class IdleTalker:
             start = self._rotation % len(src)
             order = [s for s in src[start:] + src[:start] if s not in exclude]
             cycle = self._rotation // len(src)
+            news_tried = False
             for s in order:
                 if s == "news":
+                    if news_tried:
+                        continue  # 同じ pick で2回目は取りに行かない（全部既読なら何度見ても同じ）
+                    news_tried = True
                     got = self.news_material()
                     if got:
                         return self._news(got)
+                    # 全部既読（または取得失敗）: 古いニュースは蒸し返さず、次のソース（topic / weather / song）へ
+                    self.news_exhausted += 1
                 elif s == "weather":
                     if self._weather_cycle == cycle:
                         continue  # 天気は1周に1回まで

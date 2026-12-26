@@ -153,13 +153,18 @@
     "期間限定 商品",
     "ガジェット"
   ],
+  "news_seen_path": "news_seen.json",
+  "news_seen_max": 500,
+  "news_similar_threshold": 0.6,
+  "_news_seen_説明": "読んだニュース（見出し・URL・日時）を news_seen_path に残し、再起動しても同じ記事を読まない（上限 news_seen_max 件）。既読と似た見出しの別媒体記事も飛ばす（news_similar_threshold、0 で類似判定なし）。既読をリセットするには止めてから news_seen.json を消す",
   "_idle_説明": "idle_weather_area（気象庁の府県予報区コード。230000＝愛知県）と idle_news_queries の「名古屋」は設定例。自分の地域に変える",
   "ticker_enabled": true,
   "ticker_messages": [
     "コメントに反応しますが、AIなので間違えることがあります",
     "完全ローカルで動くAITuberです",
     "コメントお待ちしています！",
-    "曲はオリジナルソングを流しています"
+    "曲はオリジナルソングを流しています",
+    "話している内容はAI自身の話であり、配信者本人の経験談や意見ではありません"
   ],
   "ticker_speed_px_sec": 90,
   "_ticker_説明": "アバターページ最下部に右から左へ流れる文字。ticker_messages を空リスト [] にするか ticker_enabled を false にすると出さない。速さはピクセル／秒",

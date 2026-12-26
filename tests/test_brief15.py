@@ -31,16 +31,17 @@ class TestTickerDefaults(unittest.TestCase):
         self.assertIs(DEFAULTS["ticker_enabled"], True)
         self.assertEqual(DEFAULTS["ticker_speed_px_sec"], 90)
         msgs = DEFAULTS["ticker_messages"]
-        self.assertEqual(len(msgs), 4)
+        self.assertEqual(len(msgs), 5)  # v1.17 で5件目（AIの話であって本人の経験談ではない）を追加
         self.assertEqual(msgs[0], "コメントに反応しますが、AIなので間違えることがあります")
         self.assertTrue(msgs[1].endswith("完全ローカルで動くAITuberです"))
         self.assertEqual(msgs[2], "コメントお待ちしています！")
         self.assertEqual(msgs[3], "曲はオリジナルソングを流しています")
+        self.assertEqual(msgs[4], "話している内容はAI自身の話であり、配信者本人の経験談や意見ではありません")
 
     def test_load_config_does_not_share_default_list(self):
         a = load_config(None)
         a["ticker_messages"].append("x")
-        self.assertEqual(len(DEFAULTS["ticker_messages"]), 4)
+        self.assertEqual(len(DEFAULTS["ticker_messages"]), 5)
 
     def test_state_from_defaults(self):
         st = ticker_state(dict(DEFAULTS))
